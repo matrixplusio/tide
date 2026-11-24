@@ -275,7 +275,7 @@ Promotion 是分钟级操作，5 秒延迟无所谓；watch 的重连和事件�
 
 ## 与 Kargo 交互的几个坑
 
-都是实测踩过的：
+下面几条都按 Kargo 的实际行为写，不是推导：
 
 **创建 Promotion 后名字会被改写。** Kargo 的准入 webhook 会把名字改成
 `<stage>.<ulid>.<freight前缀>`。所以必须从返回对象读实际名字存进
