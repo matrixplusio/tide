@@ -1,3 +1,9 @@
 #!/usr/bin/env sh
 # Enable with: git config core.hooksPath .githooks  (or `make hooks`)
+
+# Without the local rules this check still passes, on the generic rules
+# alone. Say so here; the push hook refuses outright.
+. hack/lib-internal-data.sh
+leak_local_ready hack || echo "提示：本地规则或真实值清单缺失，这次只按通用规则检查，推送会被拒" >&2
+
 exec hack/check-no-internal-data.sh --staged

@@ -1,98 +1,151 @@
 #!/usr/bin/env sh
-# Only main leaves this machine.
+# Only main and release tags leave this machine, one ref at a time, each one
+# approved by a person and read commit by commit on its way out.
 #
 # The public repository is meant to hold one branch. Everything else here —
 # dev, and the feat/ and fix/ branches that feed it — is work in progress,
 # and work in progress is where real service names, cluster addresses and
 # test credentials turn up before anybody has looked at them. The content
-# gate on commit is the first line; this is the second, and it is the one
-# that does not depend on the gate's patterns being complete.
+# gate on commit is the first line; this is the second.
 #
 # Enable with: git config core.hooksPath .githooks  (or `make hooks`)
 #
-# To push something else on purpose, say so out loud:
+# To push a branch other than main on purpose, say so out loud:
 #   ALLOW_PUSH=1 git push origin <ref>
+#
+# Every push also needs a one-time approval naming exactly what goes out:
+#   git rev-parse <ref> > "$(git rev-parse --absolute-git-dir)/push-approval"
+# The approval is deleted once the push passes, so it lets one push through.
+#
+# Anything that goes wrong in here stops the push: a check that could not
+# run is not a check that passed.
 
-# stdin (the list of refs being pushed) can be read once and two loops need it.
-refs="$(mktemp)"
-# shellcheck disable=SC2064
-trap "rm -f '$refs'" EXIT INT TERM
-cat > "$refs"
+remote_name=${1:-}
 
-while read -r local_ref _local_sha remote_ref _remote_sha; do
-	# Deleting a remote ref arrives with a null local ref; let it through,
-	# it publishes nothing.
+# stdin (the list of refs being pushed) can be read once and several loops
+# need it. Without the file every loop below would read nothing and the push
+# would go out unchecked.
+refs=$(mktemp) || { echo "✗ 建不了临时文件，不推送" >&2; exit 1; }
+trap 'rm -f "$refs" "$refs.tag"' EXIT
+trap 'exit 1' INT TERM
+cat > "$refs" || { echo "✗ 读不了要推的引用，不推送" >&2; exit 1; }
+
+refuse() { printf '✗ %s\n' "$1" >&2; exit 1; }
+
+# One ref per push, so that one approval means one thing.
+n=$(awk '$2 ~ /[^0]/' "$refs" | wc -l | tr -d ' ') || exit 1
+[ "$n" -le 1 ] || refuse "一次只推一个 ref（这次是 $n 个），main 和 tag 分开推"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	# Deleting a remote ref arrives with a null local ref. It publishes
+	# nothing, but deleting main or a release tag is not done from here.
 	case "$local_ref" in
-		'' | '(delete)') continue ;;
+		'' | '(delete)')
+			case "$remote_ref" in
+				refs/heads/main | refs/tags/*) refuse "不从这里删除 ${remote_ref}，要删在 GitHub 上由人操作" ;;
+			esac
+			continue ;;
 	esac
 
 	case "$remote_ref" in
-		refs/heads/main | refs/tags/*) continue ;;
+		refs/heads/main | refs/tags/*) ;;
+		*)
+			if [ -z "$ALLOW_PUSH" ]; then
+				printf '✗ 只有 main 和 tag 能推到线上\n\n' >&2
+				printf '    被拒绝的:  %s -> %s\n\n' "$local_ref" "$remote_ref" >&2
+				printf '  发版流程是 feat/fix 合到 dev，发布时 dev 合 main，推 main 再打 tag。\n' >&2
+				printf '  确实要推别的，写明白：ALLOW_PUSH=1 git push ...\n' >&2
+				exit 1
+			fi ;;
 	esac
 
-	if [ -n "$ALLOW_PUSH" ]; then
-		continue
-	fi
+	# A tag pointing at a tree or a blob has no commits to read, so it would
+	# go out without any of the scans below.
+	[ "$(git cat-file -t "$local_sha^{}" 2>/dev/null)" = commit ] || refuse "$local_ref 指向的不是提交，不推送"
 
-	printf '✗ 只有 main 和 tag 能推到线上\n\n' >&2
-	printf '    被拒绝的:  %s -> %s\n\n' "$local_ref" "$remote_ref" >&2
-	printf '  发版流程是 feat/fix 合到 dev，发布时 dev 合 main，推 main 再打 tag。\n' >&2
-	printf '  确实要推别的，写明白：ALLOW_PUSH=1 git push ...\n' >&2
-	exit 1
+	# Published history is not rewritten: not main, and not a tag once it is out.
+	case "$remote_sha" in
+		*[!0]*)
+			case "$remote_ref" in refs/tags/*) refuse "$remote_ref 已经在远端，tag 不改" ;; esac
+			git cat-file -e "$remote_sha^{commit}" 2>/dev/null || refuse "远端 $remote_ref 有本地没有的提交，先 fetch"
+			git merge-base --is-ancestor "$remote_sha" "$local_sha" || refuse "推 $remote_ref 会改写远端历史，不推送" ;;
+	esac
 done < "$refs"
 
-# core.hooksPath=.githooks replaces the machine-wide hooks outright, so their
-# pre-push never ran here: commit-msg calls into them, this file did not. What
-# was missing is the author check — a commit signed with the wrong identity is
-# not in any message or file, so nothing below would notice it.
-g=$(git config --get hooks.global || true)
-[ -n "$g" ] || echo "提示：没设 hooks.global，跳过全局检查" >&2
-if [ -f "$g/leakcheck.py" ] && [ -f "$g/identity.py" ]; then
-	while read -r _local_ref local_sha _remote_ref remote_sha; do
-		case "$local_sha" in
-			*[!0]*) ;;
-			*) continue ;;
-		esac
-		case "$remote_sha" in
-			*[!0]*) range="$remote_sha..$local_sha" ;;
-			# A new ref (a tag, mostly): only what the remote has not seen.
-			# Without a merge base nothing is known to be out there, so all of it.
-			*) base=$(git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null) || base=""
-			   if [ -n "$base" ]; then range="$base..$local_sha"; else range="$local_sha"; fi ;;
-		esac
-		[ -n "$(git rev-list "$range" 2>/dev/null | head -1)" ] || continue
-		python3 "$g/leakcheck.py" --outgoing "$range" || exit 1
-		python3 "$g/identity.py" --range "$range" || exit 1
-	done < "$refs"
+# The local rules are not in the repository, and the checks below run
+# without them, so a checkout that lost them would push with the generic
+# rules only and say nothing. Nothing leaves until they are back.
+. hack/lib-internal-data.sh || exit 1
+if ! leak_local_ready hack; then
+	printf '✗ 缺少本地扫描配置，不推送\n\n' >&2
+	printf '  hack/internal-data-patterns.local.txt 要有规则，hack/internal-data-denylist.local.txt\n' >&2
+	printf '  至少 %s 条（由 hack/refresh-internal-denylist.sh 生成）。\n' "$LEAK_DENYLIST_MIN" >&2
+	exit 1
 fi
 
-# Branch names are only half of it. Content that got committed before a rule
-# existed to catch it is still sitting in history, and history is what a push
-# publishes — so the last thing before the remote sees anything is a full
-# sweep of the tracked files and of every message that is about to leave.
+# outgoing <local sha> <remote sha>: what this push publishes, as a range for
+# git log. What the remote already has is left out, as far as this clone can
+# tell from its copy of origin/main. When it cannot tell — a new ref with no
+# history in common, or a remote other than origin — all of the local history
+# counts as new, rather than none of it.
+outgoing() {
+	case "$2" in
+		*[!0]*) echo "$2..$1"; return ;;
+	esac
+	base=''
+	[ "$remote_name" = origin ] && base=$(git merge-base "$1" refs/remotes/origin/main 2>/dev/null)
+	if [ -n "$base" ]; then echo "$base..$1"; else echo "$1"; fi
+}
+# has_new <range>: anything to scan. A range git cannot read stops the push
+# instead of being taken for an empty one.
+has_new() {
+	git rev-list -n1 "$1" >/dev/null 2>&1 || refuse "读不出要推的提交（$1），不推送"
+	[ -n "$(git rev-list -n1 "$1")" ]
+}
+
+# core.hooksPath=.githooks replaces the machine-wide hooks outright, so their
+# pre-push never runs unless this file calls it. A setting pointing nowhere
+# would skip those checks without a word.
+g=$(git config --get hooks.global || true)
+if [ -z "$g" ] || [ ! -f "$g/leakcheck.py" ] || [ ! -f "$g/identity.py" ]; then
+	refuse "本机全局检查不可用（hooks.global=${g:-未设}），不推送"
+fi
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+	case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+	range=$(outgoing "$local_sha" "$remote_sha")
+	has_new "$range" || continue
+	python3 "$g/leakcheck.py" --outgoing "$range" || exit 1
+	python3 "$g/identity.py" --range "$range" || exit 1
+done < "$refs"
+
+# The tree as it is now, file names included, and the latest messages.
 hack/check-no-internal-data.sh || exit 1
 hack/check-no-internal-data.sh --messages || exit 1
 
-# The sweep above sees the tree as it is now. History is published too: a
-# name added in one commit and removed in a later one is not in the tree and
-# is still in what leaves. So every commit about to go out is read one by
-# one, and so is the message of every annotated tag.
+# History is published too: a name added in one commit and removed in a later
+# one is not in the tree and is still in what leaves. So every commit about to
+# go out is read one by one, and so is the message of every annotated tag.
 while read -r local_ref local_sha _remote_ref remote_sha; do
 	case "$local_sha" in *[!0]*) ;; *) continue ;; esac
 	if [ "$(git cat-file -t "$local_sha" 2>/dev/null)" = tag ]; then
-		git cat-file -p "$local_sha" | sed '1,/^$/d' > "$refs.tag"
-		hack/check-no-internal-data.sh --message "$refs.tag" || { rm -f "$refs.tag"; exit 1; }
-		rm -f "$refs.tag"
+		git cat-file -p "$local_sha" | sed '1,/^$/d' > "$refs.tag" || exit 1
+		hack/check-no-internal-data.sh --message "$refs.tag" || exit 1
 	fi
-	case "$remote_sha" in
-		*[!0]*) range="$remote_sha..$local_sha" ;;
-		# A new ref: what the remote has not seen yet.
-		*) base=$(git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null) || base=""
-		   [ -n "$base" ] || continue
-		   range="$base..$local_sha" ;;
-	esac
-	[ -n "$(git rev-list "$range" 2>/dev/null | head -1)" ] || continue
+	range=$(outgoing "$local_sha" "$remote_sha")
+	has_new "$range" || continue
 	hack/check-no-internal-data.sh --range "$range" || exit 1
 done < "$refs"
+
+# Last, after every content check: a person said this exact commit may go
+# out. Checked after them so a refused push keeps its approval for the retry.
+approval="$(git rev-parse --absolute-git-dir)/push-approval" || exit 1
+approved=''
+[ -f "$approval" ] && approved=$(tr -d '[:space:]' < "$approval")
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+	case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+	[ -n "$approved" ] || refuse "没有推送确认记录：git rev-parse <ref> > ${approval}，确认后再推"
+	[ "$local_sha" = "$approved" ] || refuse "推送确认记录是 ${approved}，这次要推的是 ${local_sha}；确认记录写完整 sha"
+done < "$refs"
+rm -f "$approval"
 
 exit 0

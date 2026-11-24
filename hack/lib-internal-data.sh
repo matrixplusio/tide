@@ -15,13 +15,35 @@
 # The local files are not in the repository (a list of what you hide is
 # itself worth hiding); CI and a fresh clone run with the generic rules only.
 
+# leak_local_ready <hack dir>: both local files are there and hold rules.
+# leak_setup treats them as optional so CI and a fresh clone can run, which
+# means a checkout that lost them still passes every check, only weaker.
+# The push hook refuses on this; the commit hooks warn. A denylist of a few
+# lines was not generated from an environment, so it does not count either.
+LEAK_DENYLIST_MIN=100
+leak_local_ready() {
+  grep -qvE '^[[:space:]]*(#|$)' "$1/internal-data-patterns.local.txt" 2>/dev/null || return 1
+  _n=$(grep -cvE '^[[:space:]]*(#|$)' "$1/internal-data-denylist.local.txt" 2>/dev/null) || return 1
+  [ "$_n" -ge "$LEAK_DENYLIST_MIN" ]
+}
+
+# Addresses a public repository may show: documentation ranges, loopback,
+# link-local, and the bare network addresses of the private ranges. Listed by
+# what is allowed, never by what is not: a list of forbidden ranges would
+# publish the real ones. A test that needs another fake address adds it to
+# internal-data-allow.txt.
+LEAK_ADDR_OK='^(127\.|169\.254\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|10\.0\.0\.|0\.0\.0\.0$|255\.255\.255\.255$|172\.16\.0\.0$|192\.168\.0\.0$)'
+
 # leak_setup <hack dir> <scratch dir>: gathers the rule files into the scratch
 # dir. Missing local files are not an error.
 leak_setup() {
   _h=$1; _t=$2
   cat "$_h/internal-data-patterns.txt" "$_h/internal-data-patterns.local.txt" 2>/dev/null > "$_t/patterns"
   grep -vE '^[[:space:]]*(#|$)' "$_h/internal-data-denylist.local.txt" 2>/dev/null > "$_t/denylist" || : > "$_t/denylist"
-  grep -vE '^[[:space:]]*(#|$)' "$_h/internal-data-allow.txt" 2>/dev/null | tr 'A-Z' 'a-z' > "$_t/allow" || : > "$_t/allow"
+  # The local allow list holds what is already public and cannot be taken
+  # back, and must not be listed again in a public file to say so.
+  cat "$_h/internal-data-allow.txt" "$_h/internal-data-allow.local.txt" 2>/dev/null \
+    | grep -vE '^[[:space:]]*(#|$)' | tr 'A-Z' 'a-z' > "$_t/allow" || : > "$_t/allow"
 }
 
 # leak_drop_allowed reads "location:matched text" lines on stdin and drops the
@@ -74,6 +96,26 @@ leak_scan() {
     printf '%s\n' "$_hits" >> "$_t/hits"
     leak_report "$_name$_label" "$_hits"
   done < "$_t/patterns"
+  # Dotted quads outside the allowed ranges. Whole runs of digits and dots
+  # are taken, so 1.2.3.4.5 is a version and not an address inside one; so
+  # is a run right after a letter or digit, or after "<letter>/"
+  # (v1.2.3.4, Chrome/152.0.0.0). After "//", ":", "-" or "@" it is an
+  # address: https://10.x.x.x is what a kubeconfig holds.
+  # The allowed ranges reach awk through the environment: -v would turn "\."
+  # into "." and let any character stand in for the dots.
+  _hits=$("$@" -oE '([A-Za-z0-9]/|[A-Za-z0-9])?[0-9]+(\.[0-9]+){3,}' 2>/dev/null \
+    | LEAK_ADDR_OK="$LEAK_ADDR_OK" awk 'BEGIN { ok = ENVIRON["LEAK_ADDR_OK"] } {
+        ip = $0; sub(/^.*:/, "", ip)
+        if (ip !~ /^[0-9]/) next
+        if (split(ip, p, ".") != 4) next
+        for (i = 1; i <= 4; i++) if (length(p[i]) > 3) next
+        if (ip !~ ok) print
+      }' | leak_drop_allowed "$_t" | head -20)
+  if [ -n "$_hits" ]; then
+    _found=1
+    printf '%s\n' "$_hits" >> "$_t/hits"
+    leak_report "白名单之外的 IP 地址（改用 203.0.113.x / 10.0.0.x）$_label" "$_hits"
+  fi
   # Real values: fixed strings, whole words, any case. -w treats '-' as a
   # boundary, so a service name is caught inside a longer application name.
   if [ -s "$_t/denylist" ]; then

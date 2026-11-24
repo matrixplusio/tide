@@ -38,12 +38,21 @@ case "${1:-}" in
         # commit and removed in the next is gone from the tree but not from
         # the history being published. Each message, then each line that
         # commit adds, tagged with its commit and file.
-        git log --no-color -p --unified=0 --format='@@commit %h: %s%n%b' "$r" -- . ':(exclude)internal/web/dist' 2>/dev/null \
+        # Merges show what they changed against their first parent: content
+        # that only a merge adds is published like any other. "+++ b/" is a
+        # file name only in the header before the first hunk; inside a hunk
+        # it is an added line that happens to start with "++".
+        git log --no-color -p --unified=0 --diff-merges=first-parent --format='@@commit %h: %s%n%b' "$r" -- . ':(exclude)internal/web/dist' \
           | awk '/^@@commit /{c=substr($2,1,length($2)-1); print substr($0,3); inmsg=1; next}
-                 /^diff --git /{inmsg=0; next}
+                 /^diff --git /{inmsg=0; hdr=1; next}
                  inmsg{print; next}
-                 /^\+\+\+ /{f=substr($0,7); next}
-                 /^\+/{print c " " f ": " substr($0,2)}' > "$tmp/text" ;;
+                 hdr && /^\+\+\+ /{f=substr($0,7); next}
+                 /^@@ /{hdr=0; next}
+                 !hdr && /^\+/{print c " " f ": " substr($0,2)}' > "$tmp/text" || exit 2
+        # File names are published too, and an empty or renamed file has no
+        # added line to carry its name.
+        git log --no-color --format='@@names %h' --name-only --diff-merges=first-parent "$r" -- . ':(exclude)internal/web/dist' \
+          | awk '/^@@names /{c=$2; next} NF{print c " name: " $0}' >> "$tmp/text" || exit 2 ;;
     esac
     [ -s "$tmp/text" ] || exit 0
     : > "$tmp/hits"
@@ -82,6 +91,13 @@ scan_files() { xargs -0 grep -HnI "$@" < "$tmp/files"; }
 leak_scan "$tmp" "" scan_files
 rc=$?
 [ $rc -eq 2 ] && exit 2
+# The names, which no file's contents carry.
+tr '\0' '\n' < "$tmp/files" > "$tmp/names"
+scan_names() { grep -n "$@" "$tmp/names" | sed 's/^/文件名:/'; }
+leak_scan "$tmp" "（文件名）" scan_names
+n=$?
+[ $n -eq 2 ] && exit 2
+[ $n -ne 0 ] && rc=1
 if [ $rc -ne 0 ]; then
   cat >&2 <<'MSG'
 
