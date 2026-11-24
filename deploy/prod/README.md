@@ -8,8 +8,8 @@
 | 依赖 | 要求 |
 |---|---|
 | PostgreSQL | 16+，建议用集群里的 CNPG；Tide 只用一个库 |
-| Argo CD | 一个只读 + 重启 + 同步权限的账号（§5） |
-| Kargo | 一个能读 Stage/Freight、能创建 Promotion 的 ServiceAccount（§6） |
+| Argo CD | 一个只读 + 重启 + 同步权限的账号，用 Argo Rollouts 时再加蓝绿操作（§5） |
+| Kargo | 一个能读 Stage/Freight/Warehouse、能创建 Promotion 的 ServiceAccount（§6） |
 | 镜像仓库 | registry 的地址和一个只读账号（§7）——不配只是少了版本号那一层 |
 | 出口 | Tide 要能访问 Argo CD、Kargo、镜像仓库（跨站点时经 VPN） |
 | 入口 | Gateway API（`HTTPRoute`）或 Ingress，HTTPS |
@@ -124,7 +124,8 @@ kubectl -n tide logs deploy/tide --all-containers --prefix | grep setup_token
 ## 5. Argo CD 账号
 
 
-在 `argocd-cm` 里建账号，在 `argocd-rbac-cm` 里授权。Tide 需要：读应用和资源树、读 Pod 日志、重启工作负载（重启发布）、同步应用（配置同步）。
+在 `argocd-cm` 里建账号，在 `argocd-rbac-cm` 里授权。Tide 需要：读应用和资源树、读 Pod 日志、重启工作负载（重启发布）、同步应用（配置同步）；
+服务用 Argo Rollouts 时，还要能放行、中止蓝绿/金丝雀，以及提前结束蓝绿的观察期。
 
 ```yaml
 # argocd-cm
@@ -142,8 +143,22 @@ p, role:tide, applications, action/apps/Deployment/restart, <项目>/*, allow
 p, role:tide, applications, action/apps/StatefulSet/restart, <项目>/*, allow
 p, role:tide, applications, action/apps/DaemonSet/restart, <项目>/*, allow
 p, role:tide, applications, sync, <项目>/*, allow
+# 用 Argo Rollouts 的项目再加下面五行：重启、放行（下一步 / 全量）、中止、提前结束观察期
+p, role:tide, applications, action/argoproj.io/Rollout/restart, <项目>/*, allow
+p, role:tide, applications, action/argoproj.io/Rollout/resume, <项目>/*, allow
+p, role:tide, applications, action/argoproj.io/Rollout/promote-full, <项目>/*, allow
+p, role:tide, applications, action/argoproj.io/Rollout/abort, <项目>/*, allow
+p, role:tide, applications, action/apps/ReplicaSet/scale-down-now, <项目>/*, allow
 g, tide, role:tide
 ```
+
+少了 Rollout 的几行，对应操作会被 Argo CD 以 403 拒绝；发布本身不受影响，但停下来等人的蓝绿放行不了，
+等人超时后的自动中止也会失败。
+
+**`scale-down-now` 不是 Argo CD 自带的动作**，要在 `argocd-cm` 的
+`resource.customizations.actions.apps_ReplicaSet` 里自己定义：把 Rollout 保留的上一版 ReplicaSet 上
+`scale-down-deadline` 注解改成当前时间，缩容仍由 Rollouts 控制器自己完成；不是某个 Rollout 保留的上一版的
+ReplicaSet 要拒绝。没定义时只有「提前结束观察期」会失败，观察期照常按 `scaleDownDelaySeconds` 到期。
 
 生成 token：`argocd account generate-token --account tide`，填到 Tide 的「设置 → 上游」。
 
@@ -154,25 +169,58 @@ g, tide, role:tide
 ## 6. Kargo 账号
 
 Kargo 的 API 就是 Kubernetes API，所以账号是一个 ServiceAccount，token 由
-`kubectl create token` 签发。绑在它管的项目上，不要给集群级全部权限：
+`kubectl create token` 签发。绑在它管的项目上，不要给集群级全部权限。
 
-```bash
-kubectl -n <kargo项目> create sa tide
+`promote` 是 Kargo 自定义的动词，用清单写比 `kubectl create role` 稳妥：
 
-kubectl -n <kargo项目> create role tide \
-  --verb=get,list,watch --resource=stages,freights,promotions
-kubectl -n <kargo项目> create role tide-promote \
-  --verb=create --resource=promotions
-kubectl -n <kargo项目> create rolebinding tide \
-  --role=tide --serviceaccount=<kargo项目>:tide
-kubectl -n <kargo项目> create rolebinding tide-promote \
-  --role=tide-promote --serviceaccount=<kargo项目>:tide
-
-kubectl -n <kargo项目> create token tide --duration=8760h
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tide
+  namespace: <kargo项目>
+rules:
+  - apiGroups: [kargo.akuity.io]
+    resources: [stages, freights, promotions, warehouses]
+    verbs: [get, list, watch]
+  - apiGroups: [kargo.akuity.io]
+    resources: [promotions]
+    verbs: [create]
+  - apiGroups: [kargo.akuity.io]
+    resources: [stages]
+    verbs: [promote]      # Kargo 创建 Promotion 时校验的动词
+  - apiGroups: [kargo.akuity.io]
+    resources: [warehouses]
+    verbs: [patch]        # 刷新 Warehouse：CI 推完镜像后让 Kargo 立刻去看
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tide
+  namespace: <kargo项目>
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tide
+subjects:
+  - kind: ServiceAccount
+    name: tide
+    namespace: <SA所在命名空间>
 ```
 
-管多个项目就在每个项目里加一条 RoleBinding 指向同一个 SA。token 到期要换，
-换的时候在「设置 → 上游」里重填即可，不用重启。
+```bash
+kubectl -n <SA所在命名空间> create sa tide
+kubectl apply -f tide-kargo-rbac.yaml        # 上面的 Role + RoleBinding，每个项目一份
+kubectl -n <SA所在命名空间> create token tide --duration=8760h
+```
+
+管多个项目就在每个项目里各放一份 Role 和 RoleBinding，指向同一个 SA。
+
+- 没有 `warehouses` 的 `patch`，CI 推完镜像后的刷新会失败，Tide 记日志继续，Kargo 按 Warehouse 的 `interval` 兜底，只是慢。
+- 「设置 → 上游」的「测试连接」会列出全部 Kargo 项目，那是集群级资源；不想给集群级权限，测试连接里这一项报错不影响使用。
+  要给就只给 `kargo.akuity.io` 的 `projects` 的 `get`、`list`，用 ClusterRole + ClusterRoleBinding。
+
+token 到期要换，换的时候在「设置 → 上游」里重填即可，不用重启。
 
 ## 7. 镜像仓库
 
