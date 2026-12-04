@@ -17,17 +17,44 @@ type Access struct {
 	db *gorm.DB
 }
 
+// Group is a Tide group with who holds it. MemberCount is everyone a
+// group:<name> binding matches — what authorization sees — and the two parts
+// say where that comes from; someone in both counts once in MemberCount.
 type Group struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	MemberCount int       `json:"memberCount"`
+	LocalCount  int       `json:"localCount"`
+	SSOCount    int       `json:"ssoCount" gorm:"column:sso_count"`
 	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// Authorization treats an IdP group and a Tide group of the same name as one
+// (access.Subject). These say the same in SQL, for the group named by expr, so
+// a page listing members cannot show fewer people than a binding reaches.
+// The IdP side is what the user's last SSO sign-in reported.
+func inLocalGroup(expr string) string {
+	return `EXISTS (SELECT 1 FROM group_members m WHERE m.user_id = u.id AND m.group_name = ` + expr + `)`
+}
+
+func inSSOGroup(expr string) string {
+	// idp_groups can be JSON null for a user whose token had no groups.
+	// Not the @> or ? operators: gorm reads "@" as a named parameter and "?"
+	// as a placeholder, and either way the $1 argument never reaches Postgres.
+	return `EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.idp_groups) = 'array'
+		THEN u.idp_groups ELSE '[]' END) ig WHERE ig = ` + expr + `)`
+}
+
+func inGroup(expr string) string {
+	return `(` + inLocalGroup(expr) + ` OR ` + inSSOGroup(expr) + `)`
 }
 
 func (a *Access) ListGroups(ctx context.Context) ([]Group, error) {
 	out := []Group{}
 	err := a.db.WithContext(ctx).Raw(`SELECT g.name, g.description, g.created_at,
-		(SELECT count(*) FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_name = g.name) AS member_count
+		(SELECT count(*) FROM users u WHERE ` + inGroup("g.name") + `) AS member_count,
+		(SELECT count(*) FROM users u WHERE ` + inLocalGroup("g.name") + `) AS local_count,
+		(SELECT count(*) FROM users u WHERE ` + inSSOGroup("g.name") + `) AS sso_count
 		FROM groups g ORDER BY g.name`).Scan(&out).Error
 	return out, err
 }
@@ -70,9 +97,12 @@ func (a *Access) RemoveMember(ctx context.Context, group string, userID int64) (
 	return res.RowsAffected == 1, res.Error
 }
 
+// GroupMembers is everyone the group grants to: Tide members and users whose
+// last SSO sign-in reported an IdP group of this name. Which of the two each
+// one is reads off the user's localGroups and groups.
 func (a *Access) GroupMembers(ctx context.Context, accounts *Accounts, group string) ([]User, error) {
 	return accounts.queryUsers(ctx, `SELECT `+userColumns+` FROM users u
-		JOIN group_members m ON m.user_id = u.id WHERE m.group_name = $1 ORDER BY u.name, u.id`, group)
+		WHERE `+inGroup("$1")+` ORDER BY u.name, u.id`, group)
 }
 
 func scanRole(permissions []byte, r *rbac.Role) error {

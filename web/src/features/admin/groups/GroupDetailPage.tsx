@@ -19,6 +19,7 @@ import {
   GroupHeader,
   Loading,
   Modal,
+  Note,
   Page,
   Pill,
   Row,
@@ -31,6 +32,8 @@ import { groupDescriptionSchema, type GroupDescriptionValues } from '../schemas'
 import type { GroupRow, UserRow } from '../types'
 import { UserPicker } from '../users/UserPicker'
 import { methodLabel, userDisplay } from '../users/format'
+import { fmtTime } from '../../../lib/format'
+import { memberCountLabel, membershipOf } from './membership'
 
 export function GroupDetailPage() {
   const { t } = useTranslation()
@@ -47,10 +50,11 @@ export function GroupDetailPage() {
   const [removing, setRemoving] = useState<UserRow | null>(null)
   const group = groups.data?.items?.find((g) => g.name === name)
   const list = members.data?.items ?? []
+  const anySSO = list.some((u) => membershipOf(u, name).sso)
 
   return (
     <>
-      <AdminToolbar title={<span className="mono">{name}</span>} sub={group ? t('admin.memberCount', { count: group.memberCount }) : undefined} back={{ to: '/admin/groups', label: t('groups.back') }}>
+      <AdminToolbar title={<span className="mono">{name}</span>} sub={group ? memberCountLabel(group) : undefined} back={{ to: '/admin/groups', label: t('groups.back') }}>
         {group && (
           <Button size="small" variant="danger" onClick={() => setDeleting(true)}>
             {t('groups.deleteGroup')}
@@ -74,6 +78,7 @@ export function GroupDetailPage() {
             >
               {t('groups.members')}
             </GroupHeader>
+            {anySSO && <Note style={{ paddingTop: 0, marginBottom: 8 }}>{t('groups.ssoNote')}</Note>}
             <Group>
               {members.isPending && <Loading />}
               {members.error && (
@@ -84,27 +89,38 @@ export function GroupDetailPage() {
                 </Row>
               )}
               {members.data && list.length === 0 && <EmptyState>{t('groups.noMembers')}</EmptyState>}
-              {list.map((u) => (
-                <Row key={u.id}>
-                  <div className="grow">
-                    <div className="t">
-                      {can(me, 'users.manage') ? <Link to={`/admin/users/${u.id}`}>{userDisplay(u)}</Link> : userDisplay(u)}{' '}
-                      <span className="mono muted">{u.username ?? u.sub}</span>
+              {list.map((u) => {
+                const m = membershipOf(u, name)
+                return (
+                  <Row key={u.id}>
+                    <div className="grow">
+                      <div className="t">
+                        {can(me, 'users.manage') ? <Link to={`/admin/users/${u.id}`}>{userDisplay(u)}</Link> : userDisplay(u)}{' '}
+                        <span className="mono muted">{u.username ?? u.sub}</span>
+                      </div>
+                      <div className="d">
+                        {methodLabel(u.method)}
+                        {m.sso && ` · ${u.lastLoginAt ? t('groups.viaSSO', { at: fmtTime(u.lastLoginAt) }) : t('groups.viaSSONoLogin')}`}
+                        {m.sso && m.local && ` · ${t('groups.alsoLocal')}`}
+                      </div>
                     </div>
-                    <div className="d">{methodLabel(u.method)}</div>
-                  </div>
-                  {u.disabled && <Pill>{t('users.disabled')}</Pill>}
-                  <Button size="small" variant="quiet" onClick={() => setRemoving(u)} aria-label={t('groups.removeAria', { who: userDisplay(u) })}>
-                    {t('groups.remove')}
-                  </Button>
-                </Row>
-              ))}
+                    {u.disabled && <Pill>{t('users.disabled')}</Pill>}
+                    {m.local ? (
+                      <Button size="small" variant="quiet" onClick={() => setRemoving(u)} aria-label={t(m.sso ? 'groups.removeLocalAria' : 'groups.removeAria', { who: userDisplay(u) })}>
+                        {t(m.sso ? 'groups.removeLocal' : 'groups.remove')}
+                      </Button>
+                    ) : (
+                      <span className="faint nowrap">{t('groups.managedByIdP')}</span>
+                    )}
+                  </Row>
+                )
+              })}
             </Group>
           </>
         )}
       </Page>
 
-      {adding && <AddMembersModal name={name} existing={list.map((u) => u.id)} onClose={() => setAdding(false)} />}
+      {adding && <AddMembersModal name={name} existing={list.filter((u) => membershipOf(u, name).local).map((u) => u.id)} onClose={() => setAdding(false)} />}
       {removing && (
         <ConfirmModal
           title={t('groups.removeTitle', { who: userDisplay(removing), group: name })}
@@ -128,7 +144,7 @@ export function GroupDetailPage() {
             )
           }
         >
-          {t('groups.removeNote')}
+          {membershipOf(removing, name).sso ? t('groups.removeNoteSSO', { who: userDisplay(removing) }) : t('groups.removeNote')}
         </ConfirmModal>
       )}
       {deleting && (

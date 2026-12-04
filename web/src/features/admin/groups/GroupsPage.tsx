@@ -10,6 +10,7 @@ import { Button, ButtonRow, Chev, EmptyState, ErrorState, Form, FormErrorBanner,
 import { AdminToolbar } from '../AdminToolbar'
 import { useCreateGroup, useGroups } from '../queries'
 import { createGroupSchema, type CreateGroupValues } from '../schemas'
+import { memberCountLabel } from './membership'
 
 export function GroupsPage() {
   const { t } = useTranslation()
@@ -39,7 +40,7 @@ export function GroupsPage() {
                   <div className="t mono">{g.name}</div>
                   <div className="d ellipsis">{g.description || <span className="faint">{t('admin.noDescription')}</span>}</div>
                 </div>
-                <span className="v nowrap">{t('admin.memberCount', { count: g.memberCount })}</span>
+                <span className="v nowrap">{memberCountLabel(g)}</span>
                 <Chev />
               </Row>
             ))}

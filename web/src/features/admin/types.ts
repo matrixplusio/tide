@@ -32,7 +32,11 @@ export interface UserDetail {
 export interface GroupRow {
   name: string
   description: string
+  /** Everyone a group:<name> grant reaches; someone in both parts counts once. */
   memberCount: number
+  localCount: number
+  /** Users whose last SSO sign-in reported an IdP group of this name. */
+  ssoCount: number
   createdAt: string
 }
 
