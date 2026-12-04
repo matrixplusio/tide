@@ -19,12 +19,15 @@
 # common to forbid that would reveal something if listed here go in
 # hack/internal-data-common.local.txt. Anything
 # else worth hiding (a company name, an IdP client id) goes, one per line, in
-# hack/internal-data-denylist.extra.local.txt, which is merged in as written:
-# it skips the token filter below, so put names there, never a credential.
+# hack/internal-data-denylist.extra.local.txt, which is merged in as written,
+# whole and past every filter below: put names there, never a credential. An
+# extra file that exists but cannot be read stops the run, since what it
+# holds is what matters most and nothing else would notice it missing.
 #
 # Not collected: hosts of notification channels, which the database holds
-# encrypted (list them in the extra file). Tokens in base64 alphabets can
-# still leave short pieces behind; the file stays local and owner-only.
+# encrypted (list them in the extra file). A token in the base64url alphabet
+# splits into short pieces and can pass as a name; none of the sources read
+# here should hold one, as secrets are stored encrypted.
 #
 # The output is itself sensitive — it lists what is being hidden — and is
 # ignored by git like every *.local.* file.
@@ -72,9 +75,8 @@ if [ -n "$kctx" ] && [ -n "$pod" ]; then
       UNION SELECT u->>'registryUrl' FROM settings, jsonb_array_elements(value->'items') u WHERE section = 'upstreams'
       UNION SELECT u->>'name' FROM settings, jsonb_array_elements(value->'items') u WHERE section = 'upstreams'
       UNION SELECT value->>'issuer' FROM settings WHERE section = 'oidc'
-      UNION SELECT '=' || (value->>'clientId') FROM settings WHERE section = 'oidc'
+      UNION SELECT chr(1) || (value->>'clientId') FROM settings WHERE section = 'oidc'
       UNION SELECT value->>'baseUrl' FROM settings WHERE section = 'system'
-      UNION SELECT c->>'url' FROM settings, jsonb_array_elements(value->'channels') c WHERE section = 'notify'
     ) x WHERE v IS NOT NULL AND v <> '';" > "$tmp/raw"
 else
   echo "local.mk 里没有 LEAK_KCTX / LEAK_PG_POD，跳过生产数据，只用本机信息" >&2
@@ -84,7 +86,11 @@ fi
 # 2. This machine: kube contexts and the dev domain.
 kubectl config get-contexts -o name 2>/dev/null >> "$tmp/raw" || :
 mk DEV_DOMAIN >> "$tmp/raw"
-[ -f "$extra" ] && { grep -vE '^[[:space:]]*(#|$)' "$extra" | sed 's/^/=/' >> "$tmp/raw" || :; }
+# A link to nowhere counts as there: the file it points at is missing.
+if [ -e "$extra" ] || [ -L "$extra" ]; then
+  grep -vE '^[[:space:]]*(#|$)' "$extra" > "$tmp/extra" || [ $? -eq 1 ] || { echo "读不了 ${extra}，不生成" >&2; exit 1; }
+  awk '{ print "\001" $0 }' "$tmp/extra" >> "$tmp/raw"
+fi
 
 # Turn raw values into words to forbid: a URL gives its host and the domain
 # under it, an image reference its registry host and each path segment, a
@@ -92,18 +98,30 @@ mk DEV_DOMAIN >> "$tmp/raw"
 # anyone's secret, and what the allow list vouches for.
 awk '
   # A token is not a name, and this file is not where secrets land. Names
-  # and hosts are words joined by "-", "_" or ".", however long the whole;
-  # a token is a UUID, hex, or one long unbroken run that holds digits.
-  # Length alone cannot tell them apart: it would drop every long name.
-  # Values marked "=" (the extra file, the IdP client id) were put here on
-  # purpose and are kept whatever their shape.
+  # are words joined by "-", "_" or ".", however long the whole; a token is
+  # a UUID, hex, or a long run where letters and digits keep changing places.
+  # Length alone cannot tell them apart: it would drop every long name, and
+  # a name may end in a number or carry a version. Host names are not
+  # checked at all: DNS names are public, and some are generated (those of
+  # load balancers) and would look random.
   function token(w,   n, seg, i) {
-    if (keep) return 0
+    if (inhost) return 0
     if (w ~ /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/) return 1
     if (w ~ /^[0-9a-f]{16,}$/) return 1
     n = split(w, seg, /[-_.]/)
-    for (i = 1; i <= n; i++) if (length(seg[i]) >= 20 && seg[i] ~ /[0-9]/) return 1
+    for (i = 1; i <= n; i++) if (length(seg[i]) >= 20 && changes(seg[i]) >= 5) return 1
     return 0
+  }
+  # How often a word switches between letters and digits.
+  function changes(s,   i, c, k, prev, n) {
+    n = 0; prev = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      k = (c ~ /[0-9]/) ? "d" : (c ~ /[a-z]/) ? "l" : ""
+      if (k != "" && prev != "" && k != prev) n++
+      if (k != "") prev = k
+    }
+    return n
   }
   # An address like name@host gives both halves; a port is not part of a name.
   function add(w,   n, q, i) {
@@ -114,11 +132,15 @@ awk '
     if (w != "") print w
   }
   function host(h,   n, p) {
+    inhost = 1
     add(h); n = split(h, p, "."); if (n >= 3) add(p[n-1] "." p[n])
+    inhost = 0
   }
   {
-    v = tolower($0); keep = 0
-    if (v ~ /^=/) { keep = 1; v = substr(v, 2) }
+    v = tolower($0); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+    # Marked with a control character no data holds: the extra file and the
+    # IdP client id, listed on purpose, go out whole and are not filtered.
+    if (substr(v, 1, 1) == "\001") { v = substr(v, 2); gsub(/^[[:space:]]+/, "", v); if (v != "") print "\001" v; next }
     # Ciphertext names nothing, and cut at its "/" it would leave fragments.
     if (v ~ /^enc:/) next
     # Any scheme, in any case: one not taken for a URL would have its path,
@@ -178,7 +200,10 @@ grep -vE '^[[:space:]]*(#|$)' hack/internal-data-common.local.txt 2>/dev/null | 
 # Shorter than three characters, or only digits: too likely to be a word.
 # What still holds a ":" after ports and addresses were split off is a
 # credential fragment (user:password), and this file is not where those land.
-grep -vxFf "$tmp/common" "$tmp/words" | awk 'length($0) >= 3 && $0 !~ /^[0-9.]+$/ && $0 !~ /[@:]/' > "$tmp/final"
+mark=$(printf '\001')
+grep -v "^$mark" "$tmp/words" | grep -vxFf "$tmp/common" | awk 'length($0) >= 3 && $0 !~ /^[0-9.]+$/ && $0 !~ /[@:]/' > "$tmp/names" || :
+grep "^$mark" "$tmp/words" | cut -c2- > "$tmp/kept" || :
+sort -u "$tmp/names" "$tmp/kept" > "$tmp/final"
 
 new=$(wc -l < "$tmp/final" | tr -d ' ')
 # grep -c exits 1 when it counts nothing; anything above that is an old list
@@ -192,11 +217,21 @@ if [ -z "$accept_shrink" ] && [ $((new * 10)) -lt $((old * 8)) ]; then
   exit 1
 fi
 
+# Kept to put back: writing in place truncates first, so a write that fails
+# halfway (a full disk) would otherwise leave half a list behind.
+[ -f "$out" ] && cat "$out" > "$tmp/old"
 {
   echo "# Generated by hack/refresh-internal-denylist.sh on $(date -u +%Y-%m-%dT%H:%MZ). Local only; do not commit."
   echo "# One real value per line; the checks forbid each as a whole word, any case."
   cat "$tmp/final"
-} > "$out" || { echo "写不进 ${out}" >&2; exit 1; }
+} > "$out" || {
+  if [ -f "$tmp/old" ]; then
+    cat "$tmp/old" > "$out" && echo "写不进 ${out}，已恢复旧清单" >&2 || echo "写不进 ${out}，旧清单也没能恢复" >&2
+  else
+    echo "写不进 ${out}" >&2
+  fi
+  exit 1
+}
 # Written in place, not moved there: the list may be a link into another
 # directory, and a rename would replace the link with a file. sh does not stop
 # on a failed redirection of a { } block, hence the explicit exit.
