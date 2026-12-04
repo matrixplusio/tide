@@ -19,7 +19,12 @@
 # common to forbid that would reveal something if listed here go in
 # hack/internal-data-common.local.txt. Anything
 # else worth hiding (a company name, an IdP client id) goes, one per line, in
-# hack/internal-data-denylist.extra.local.txt, which is merged in.
+# hack/internal-data-denylist.extra.local.txt, which is merged in as written:
+# it skips the token filter below, so put names there, never a credential.
+#
+# Not collected: hosts of notification channels, which the database holds
+# encrypted (list them in the extra file). Tokens in base64 alphabets can
+# still leave short pieces behind; the file stays local and owner-only.
 #
 # The output is itself sensitive — it lists what is being hidden — and is
 # ignored by git like every *.local.* file.
@@ -67,7 +72,7 @@ if [ -n "$kctx" ] && [ -n "$pod" ]; then
       UNION SELECT u->>'registryUrl' FROM settings, jsonb_array_elements(value->'items') u WHERE section = 'upstreams'
       UNION SELECT u->>'name' FROM settings, jsonb_array_elements(value->'items') u WHERE section = 'upstreams'
       UNION SELECT value->>'issuer' FROM settings WHERE section = 'oidc'
-      UNION SELECT value->>'clientId' FROM settings WHERE section = 'oidc'
+      UNION SELECT '=' || (value->>'clientId') FROM settings WHERE section = 'oidc'
       UNION SELECT value->>'baseUrl' FROM settings WHERE section = 'system'
       UNION SELECT c->>'url' FROM settings, jsonb_array_elements(value->'channels') c WHERE section = 'notify'
     ) x WHERE v IS NOT NULL AND v <> '';" > "$tmp/raw"
@@ -79,7 +84,7 @@ fi
 # 2. This machine: kube contexts and the dev domain.
 kubectl config get-contexts -o name 2>/dev/null >> "$tmp/raw" || :
 mk DEV_DOMAIN >> "$tmp/raw"
-[ -f "$extra" ] && { grep -vE '^[[:space:]]*(#|$)' "$extra" >> "$tmp/raw" || :; }
+[ -f "$extra" ] && { grep -vE '^[[:space:]]*(#|$)' "$extra" | sed 's/^/=/' >> "$tmp/raw" || :; }
 
 # Turn raw values into words to forbid: a URL gives its host and the domain
 # under it, an image reference its registry host and each path segment, a
@@ -87,13 +92,16 @@ mk DEV_DOMAIN >> "$tmp/raw"
 # anyone's secret, and what the allow list vouches for.
 awk '
   # A token is not a name, and this file is not where secrets land. Names
-  # are words joined by "-" or "_", however long the whole; a token is a
-  # UUID, hex, or one long unbroken run that holds digits. Length alone
-  # cannot tell them apart: it would drop every long service name.
+  # and hosts are words joined by "-", "_" or ".", however long the whole;
+  # a token is a UUID, hex, or one long unbroken run that holds digits.
+  # Length alone cannot tell them apart: it would drop every long name.
+  # Values marked "=" (the extra file, the IdP client id) were put here on
+  # purpose and are kept whatever their shape.
   function token(w,   n, seg, i) {
+    if (keep) return 0
     if (w ~ /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/) return 1
     if (w ~ /^[0-9a-f]{16,}$/) return 1
-    n = split(w, seg, /[-_]/)
+    n = split(w, seg, /[-_.]/)
     for (i = 1; i <= n; i++) if (length(seg[i]) >= 20 && seg[i] ~ /[0-9]/) return 1
     return 0
   }
@@ -109,10 +117,15 @@ awk '
     add(h); n = split(h, p, "."); if (n >= 3) add(p[n-1] "." p[n])
   }
   {
-    v = $0
-    # userinfo goes first: a password is not a word to list, and cutting the
-    # path first would leave half of one if it held a "/".
-    if (v ~ /^https?:\/\//) { sub(/^https?:\/\//, "", v); sub(/^[^\/?#]*@/, "", v); sub(/[\/?#].*/, "", v); sub(/:[0-9]+$/, "", v); host(v); next }
+    v = tolower($0); keep = 0
+    if (v ~ /^=/) { keep = 1; v = substr(v, 2) }
+    # Ciphertext names nothing, and cut at its "/" it would leave fragments.
+    if (v ~ /^enc:/) next
+    # Any scheme, in any case: one not taken for a URL would have its path,
+    # tokens and all, listed segment by segment below. userinfo goes first:
+    # a password is not a word to list, and cutting the path first would
+    # leave half of one if it held a "/".
+    if (v ~ /^[a-z][a-z0-9+.-]*:\/\//) { sub(/^[a-z][a-z0-9+.-]*:\/\//, "", v); sub(/^[^\/?#]*@/, "", v); sub(/[\/?#].*/, "", v); sub(/:[0-9]+$/, "", v); host(v); next }
     if (v ~ /^gke_/) { add(v); n = split(v, p, "_"); add(p[2]); add(p[n]); next }
     if (v ~ /\//) {                              # registry/path/name[:tag]
       sub(/[:@][^\/]*$/, "", v); n = split(v, p, "/")
@@ -168,8 +181,12 @@ grep -vE '^[[:space:]]*(#|$)' hack/internal-data-common.local.txt 2>/dev/null | 
 grep -vxFf "$tmp/common" "$tmp/words" | awk 'length($0) >= 3 && $0 !~ /^[0-9.]+$/ && $0 !~ /[@:]/' > "$tmp/final"
 
 new=$(wc -l < "$tmp/final" | tr -d ' ')
+# grep -c exits 1 when it counts nothing; anything above that is an old list
+# that cannot be read, which must not pass for an empty one.
 old=0
-[ -f "$out" ] && old=$(grep -cvE '^[[:space:]]*(#|$)' "$out" || :)
+if [ -e "$out" ]; then
+  old=$(grep -cvE '^[[:space:]]*(#|$)' "$out") || [ $? -eq 1 ] || { echo "读不了旧清单 ${out}，不覆盖" >&2; exit 1; }
+fi
 if [ -z "$accept_shrink" ] && [ $((new * 10)) -lt $((old * 8)) ]; then
   echo "拒绝覆盖：新清单 ${new} 个，旧清单 ${old} 个，少了两成以上。查清原因再跑；确认无误加 --accept-shrink" >&2
   exit 1
@@ -179,7 +196,10 @@ fi
   echo "# Generated by hack/refresh-internal-denylist.sh on $(date -u +%Y-%m-%dT%H:%MZ). Local only; do not commit."
   echo "# One real value per line; the checks forbid each as a whole word, any case."
   cat "$tmp/final"
-} > "$out"
+} > "$out" || { echo "写不进 ${out}" >&2; exit 1; }
+# Written in place, not moved there: the list may be a link into another
+# directory, and a rename would replace the link with a file. sh does not stop
+# on a failed redirection of a { } block, hence the explicit exit.
 # umask only covers a file that did not exist; an old one keeps its mode.
 chmod 600 "$out"
 echo "写入 ${out}：$(wc -l < "$tmp/final" | tr -d ' ') 个真实值"
