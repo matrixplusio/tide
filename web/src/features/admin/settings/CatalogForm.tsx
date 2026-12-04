@@ -9,7 +9,7 @@ import type { Dimension } from '../../../lib/types'
 import { Button, ButtonRow, EmptyState, ErrorState, Form, FormErrorBanner, FormField, Group, GroupHeader, Input, Loading, Note, Select, useToast } from '../../../components/ui'
 import { useServices } from '../../services/queries'
 import { useCatalogLabels, useSaveSettings } from '../queries'
-import { catalogSchema, type CatalogValues } from '../schemas'
+import { catalogSchema, FROM_ARGO_PROJECT, type CatalogValues } from '../schemas'
 import type { CatalogSettings, DiscoveredLabel } from '../types'
 
 const MAX_DIMENSIONS = 5
@@ -26,9 +26,6 @@ function toValues(c: CatalogSettings | null | undefined): CatalogValues {
     dimensions: (c?.dimensions ?? []).map((d) => ({ key: d.key, name: d.name, label: d.label, values: (d.values ?? []).map((v) => ({ value: v.value, name: v.name ?? '' })) })),
   }
 }
-
-/** Mirrors catalog.FromArgoProject: a dimension source, not a label name. */
-const FROM_ARGO_PROJECT = 'argocd:project'
 
 export function CatalogForm({ initial }: { initial: CatalogSettings | null | undefined }) {
   const { t } = useTranslation()

@@ -179,7 +179,16 @@ export const LABEL_VALUE_RE = /^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/
 const DIMENSION_KEY_RE = /^[a-z][a-z0-9-]{0,31}$/
 const labelKeyMsg = () => i18n.t('av.labelKey')
 
-const optionalLabelKey = () => z.string().superRefine((v, ctx) => addIssue(ctx, [], v.trim() !== '' && !LABEL_KEY_RE.test(v.trim()) ? labelKeyMsg() : null))
+/** Mirrors catalog.FromArgoProject: a dimension source, not a label name. */
+export const FROM_ARGO_PROJECT = 'argocd:project'
+
+// The four catalog fields also take FROM_ARGO_PROJECT, which no label-key rule
+// would pass; the server allows it there and nowhere else (not in dimensions).
+const optionalLabelKey = () =>
+  z.string().superRefine((v, ctx) => {
+    const k = v.trim()
+    addIssue(ctx, [], k !== '' && k !== FROM_ARGO_PROJECT && !LABEL_KEY_RE.test(k) ? labelKeyMsg() : null)
+  })
 
 export const catalogSchema = z
   .object({

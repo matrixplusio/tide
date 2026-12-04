@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bindingSchema, bindingSubject, environmentsSchema, envSelectorsIssue, mapListField, notifySchema, parseServices, releasePolicySchema, securitySchema, servicesIssue } from './schemas'
+import { bindingSchema, bindingSubject, catalogSchema, environmentsSchema, envSelectorsIssue, mapListField, notifySchema, parseServices, releasePolicySchema, securitySchema, servicesIssue } from './schemas'
 
 const security = {
   sessionTtlMinutes: '60',
@@ -15,6 +15,25 @@ const security = {
 function issues(r: { success: boolean; error?: { issues: { path: PropertyKey[]; message: string }[] } }) {
   return Object.fromEntries((r.error?.issues ?? []).map((i) => [i.path.join('.'), i.message]))
 }
+
+describe('catalog', () => {
+  const catalog = { serviceLabel: '', envLabel: '', domainLabel: '', projectLabel: '', batchDimension: '', dimensions: [] as { key: string; name: string; label: string; values: { value: string; name: string }[] }[] }
+
+  it('takes argocd:project, which is a source and not a label key, in the four catalog fields', () => {
+    const r = catalogSchema.safeParse({ ...catalog, serviceLabel: 'argocd:project', envLabel: ' argocd:project ', domainLabel: 'argocd:project', projectLabel: 'argocd:project' })
+    expect(issues(r)).toEqual({})
+  })
+
+  it('still refuses anything else that is not a label key', () => {
+    const r = catalogSchema.safeParse({ ...catalog, projectLabel: 'acme:project', envLabel: 'argocd:projects' })
+    expect(Object.keys(issues(r)).sort()).toEqual(['envLabel', 'projectLabel'])
+  })
+
+  it('does not take argocd:project as a dimension label, which the server refuses', () => {
+    const r = catalogSchema.safeParse({ ...catalog, dimensions: [{ key: 'tier', name: '层级', label: 'argocd:project', values: [] }] })
+    expect(Object.keys(issues(r))).toEqual(['dimensions.0.label'])
+  })
+})
 
 describe('security form', () => {
   it('accepts the defaults', () => {
