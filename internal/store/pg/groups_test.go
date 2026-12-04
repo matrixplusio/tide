@@ -30,6 +30,9 @@ func TestGroupPageShowsEveryoneTheGroupGrantsTo(t *testing.T) {
 	sso("oidc|dave", []string{"ops"})                 // another group
 	sso("oidc|erin", nil)                             // token without groups: idp_groups is JSON null
 	frank := sso("oidc|frank", []string{name})        // disabled: still listed, the page marks it
+	// Authorization compares group names exactly; a page that matched
+	// regardless of case would list someone who has none of the grants.
+	sso("oidc|grace", []string{"Release-Approvers"})
 	bob, err := s.Accounts.CreateLocalUser(ctx, "bob", "bob", "x")
 	if err != nil {
 		t.Fatal(err)
