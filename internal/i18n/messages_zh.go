@@ -202,6 +202,7 @@ var zhCNSettings = map[Key]string{ //nolint:gosec // G101: message templates, no
 	"s.expiryFormat":         "请填写 YYYY-MM-DD 格式的到期日，且不能超过十年",
 	"s.valueDup":             "取值 %s 重复",
 	"s.checkVersion":         "版本 %s",
+	"s.checkVersionUnknown":  "可达，版本未知",
 	"s.checkProjects":        "可见 %d 个项目",
 	"s.checkArgoRejected":    "token 未被 Argo CD 接受（loggedIn=false）",
 	"s.checkIdentity":        "身份 %s",

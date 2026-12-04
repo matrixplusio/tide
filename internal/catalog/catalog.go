@@ -752,6 +752,26 @@ type rawDeployment struct {
 	labels     map[string]string
 }
 
+// kargoReachable decides, once GetVersionInfo has failed, whether Kargo is
+// usable after all: the version is only shown, and the routes the stages are
+// read through are what has to work. The version error is kept only when
+// those could not be tried; otherwise theirs is the one that says what is
+// wrong.
+func kargoReachable(ctx context.Context, c *Clients, projects map[string]bool, versionErr string) (bool, string) {
+	first := ""
+	for p := range projects {
+		if first == "" || p < first {
+			first = p
+		}
+	}
+	err := c.Kargo.Reachable(ctx, first)
+	if err == nil {
+		zap.L().Debug("kargo version unknown; reachable over REST", zap.String("upstream", c.Name), zap.String("version_error", versionErr))
+		return true, ""
+	}
+	return false, err.Error()
+}
+
 // buildUpstream degrades per call: an unreachable Kargo or Argo CD is recorded
 // in the status instead of failing the whole snapshot.
 func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalog) (UpstreamStatus, []rawDeployment) {
@@ -806,6 +826,9 @@ func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalo
 			zap.String("env_label", cat.EnvLabel), zap.Strings("envs", c.Envs))
 	}
 	tStages := time.Now()
+	if !st.KargoOK {
+		st.KargoOK, st.KargoError = kargoReachable(ctx, c, projects, st.KargoError)
+	}
 	if st.KargoOK {
 		var mu sync.Mutex
 		var tasks []func()

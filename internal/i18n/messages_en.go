@@ -197,6 +197,7 @@ var enSettings = map[Key]string{ //nolint:gosec // G101: message templates, not 
 	"s.expiryFormat":         "Use an expiry date as YYYY-MM-DD, within the next ten years",
 	"s.valueDup":             "Duplicate value %s",
 	"s.checkVersion":         "version %s",
+	"s.checkVersionUnknown":  "reachable, version unknown",
 	"s.checkProjects":        "%d projects visible",
 	"s.checkArgoRejected":    "Argo CD did not accept the token (loggedIn=false)",
 	"s.checkIdentity":        "identity %s",

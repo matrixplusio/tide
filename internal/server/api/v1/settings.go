@@ -870,10 +870,16 @@ func testUpstream(ctx context.Context, u settings.Upstream) CheckResult {
 		}
 		res.Checks = append(res.Checks, Check{Name: name, OK: true, Detail: ok})
 	}
-	v, err := cl.Kargo.GetVersionInfo(ctx)
-	add("kargo", err, i18n.T(loc, "s.checkVersion", v))
-	projects, err := cl.Kargo.ListProjects(ctx)
-	add("kargo token", err, i18n.T(loc, "s.checkProjects", len(projects)))
+	v, verr := cl.Kargo.GetVersionInfo(ctx)
+	projects, perr := cl.Kargo.ListProjects(ctx)
+	// Kargo v1.12.7 answers GetVersionInfo with 405. The version is only for
+	// show; Kargo answering the REST routes is what reaching it means.
+	if verr != nil && perr == nil {
+		add("kargo", nil, i18n.T(loc, "s.checkVersionUnknown"))
+	} else {
+		add("kargo", verr, i18n.T(loc, "s.checkVersion", v))
+	}
+	add("kargo token", perr, i18n.T(loc, "s.checkProjects", len(projects)))
 	info, err := cl.ArgoCD.UserInfo(ctx)
 	if err == nil && info["loggedIn"] != true {
 		err = errors.New(i18n.T(loc, "s.checkArgoRejected"))

@@ -268,6 +268,22 @@ func (c *Client) GetVersionInfo(ctx context.Context) (string, error) {
 	return out.VersionInfo.Version, err
 }
 
+// Reachable says whether this client can read Kargo over the REST routes
+// everything else uses, for when GetVersionInfo cannot answer: Kargo v1.12.7
+// replies 405 to that RPC, which said nothing about whether Kargo worked and
+// was nonetheless taken to mean it did not.
+//
+// Listing projects needs a cluster-wide grant that a project-scoped token may
+// not have, so project, when given, is tried as well.
+func (c *Client) Reachable(ctx context.Context, project string) error {
+	_, err := c.ListProjects(ctx)
+	if err == nil || project == "" {
+		return err
+	}
+	_, err = c.ListStages(ctx, project)
+	return err
+}
+
 func (c *Client) rest(ctx context.Context, method, path string, in, out any) error {
 	h := http.Header{}
 	if c.Token != "" {
