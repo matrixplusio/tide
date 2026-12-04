@@ -561,7 +561,10 @@ approve / reject 记录没有 `services` 字段**，按服务检索查不到它�
 组名规则：`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`。`group:<name>` 授权同时匹配同名 IdP 组。
 
 ### `GET /api/v1/groups`
-→ `{ items: { name, description, memberCount, createdAt }[] }`
+→ `{ items: { name, description, memberCount, localCount, ssoCount, createdAt }[] }`
+
+`memberCount` 是授权实际命中的人数：本地成员与 IdP 下发了同名组的用户的并集，两边都有的只算一次。
+`localCount`、`ssoCount` 分别计数，二者之和可以大于 `memberCount`。
 
 ### `POST /api/v1/groups` · `PUT /api/v1/groups/:name` · `DELETE /api/v1/groups/:name`
 POST `{ name, description }`，PUT `{ description }`（≤ 200）。删除组会删除成员关系，**不删除**指向该组名的授权（可能仍匹配 IdP 组）。错误：1007、2025、2026。
@@ -569,11 +572,13 @@ POST `{ name, description }`，PUT `{ description }`（≤ 200）。删除组会
 ### `GET /api/v1/groups/:name/members`
 → `{ items: UserRow[] }`
 
+包括本地成员和 IdP 下发了同名组的用户。IdP 组取自用户上次 SSO 登录时的令牌，之后在身份提供方的变更要等再次登录才反映。
+
 ### `POST /api/v1/groups/:name/members`
 `{ userIds: number[] }`（1–100）→ `null`。已是成员的忽略。
 
 ### `DELETE /api/v1/groups/:name/members/:id`
-→ `null`
+→ `null`。只移除本地成员关系；只通过 IdP 组在组内的用户返回 2011，要收回请在身份提供方撤销。
 
 ## 角色与授权（roles.manage）
 
