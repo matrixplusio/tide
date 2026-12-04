@@ -1304,6 +1304,7 @@ const en: Messages = {
     removeAria: 'Remove {{who}}',
     removeTitle: 'Remove {{who}} from {{group}}?',
     removed: 'Removed {{who}} from {{group}}',
+    removedLocal: 'Removed the local membership of {{who}} in {{group}}; they keep its grants through SSO',
     removeNote: 'Anything granted through this group stops applying within seconds.',
     removeNoteSSO: 'This removes the Tide membership only. {{who}} was given an identity provider group of the same name at their last SSO sign-in and keeps this group\'s grants through it; revoke it at the identity provider and sign them out from their user page.',
     ssoNote: 'Members marked "via SSO" are people whose identity provider sent a group of this name when they last signed in; they cannot be removed here. Revoking it at the identity provider takes effect at their next sign-in or when their session expires; to make it immediate, sign them out from their user page.',

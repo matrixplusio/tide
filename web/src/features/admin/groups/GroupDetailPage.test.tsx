@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MeContext } from '../../../app/session'
@@ -29,8 +30,9 @@ function user(id: number, name: string, method: 'local' | 'oidc', groups: string
 function serve(members: UserRow[]) {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, init?: RequestInit) => {
       const ok = (data: unknown) => new Response(JSON.stringify({ code: 0, msg: 'ok', data }), { status: 200 })
+      if (init?.method === 'DELETE' && url.startsWith('/api/v1/groups/approvers/members/')) return ok(null)
       if (url === '/api/v1/groups') return ok({ items: [{ name: 'approvers', description: '', memberCount: 3, localCount: 2, ssoCount: 2, createdAt: now }] })
       if (url === '/api/v1/groups/approvers/members') return ok({ items: members })
       return new Response(JSON.stringify({ code: 1004, msg: 'nf', data: null }), { status: 404 })
@@ -77,6 +79,17 @@ describe('group members', () => {
     expect(screen.getByRole('button', { name: '移出 Bob' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '把 Carol 移出本地组' })).toBeTruthy()
     expect(screen.getAllByText(/来自 SSO（截至上次登录/)).toHaveLength(2)
+  })
+
+  it('says that removing someone also in the IdP group leaves their grants', async () => {
+    serve([user(4, 'Carol', 'oidc', ['approvers'], ['approvers'])])
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: '把 Carol 移出本地组' }))
+
+    expect(screen.getByText(/只移出 Tide 本地组/)).toBeTruthy()
+    const dialog = screen.getByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: '移出本地组' }))
+    expect(await screen.findByText('已把 Carol 移出本地组 approvers；仍通过 SSO 拥有这个组的授权')).toBeTruthy()
   })
 
   it('says nothing about SSO when nobody holds the group that way', async () => {

@@ -1306,6 +1306,7 @@ const zhCN = {
     removeAria: '移出 {{who}}',
     removeTitle: '把 {{who}} 移出 {{group}}？',
     removed: '已把 {{who}} 移出 {{group}}',
+    removedLocal: '已把 {{who}} 移出本地组 {{group}}；仍通过 SSO 拥有这个组的授权',
     removeNote: '通过这个组获得的授权会在几秒内失效。',
     removeNoteSSO: '只移出 Tide 本地组。{{who}} 上次 SSO 登录时身份提供方下发了同名组，仍通过它拥有这个组的授权；要收回请到身份提供方撤销，并在用户详情里强制下线。',
     ssoNote: '标「来自 SSO」的成员，是截至他们上次登录时身份提供方下发了同名组的人，在这里移不掉。身份提供方那边撤销后，要等对方重新登录或会话过期才生效；要立即生效，请在用户详情里强制下线。',

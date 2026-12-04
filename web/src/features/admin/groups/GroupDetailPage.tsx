@@ -124,7 +124,8 @@ export function GroupDetailPage() {
       {removing && (
         <ConfirmModal
           title={t('groups.removeTitle', { who: userDisplay(removing), group: name })}
-          confirmLabel={t('groups.remove')}
+          // Someone also in the IdP group keeps every grant: say what this removes.
+          confirmLabel={t(membershipOf(removing, name).sso ? 'groups.removeLocal' : 'groups.remove')}
           danger
           pending={removeMember.isPending}
           error={removeMember.error}
@@ -137,7 +138,7 @@ export function GroupDetailPage() {
               { name, id: removing.id },
               {
                 onSuccess: () => {
-                  toast.success(t('groups.removed', { who: userDisplay(removing), group: name }))
+                  toast.success(t(membershipOf(removing, name).sso ? 'groups.removedLocal' : 'groups.removed', { who: userDisplay(removing), group: name }))
                   setRemoving(null)
                 },
               },
