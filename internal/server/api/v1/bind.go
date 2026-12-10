@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -50,15 +52,30 @@ func validatorEngine() *validator.Validate {
 
 // bindJSON returns an *errcode.Error (BadRequest or ValidationFailed) on failure.
 func bindJSON(c *gin.Context, req any) error {
-	dec := json.NewDecoder(c.Request.Body)
+	// Read whole: the duplicate check needs a second pass. The size is
+	// already capped by the CSRF middleware, which wraps every unsafe method.
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return errcode.NewKey(errcode.BadRequest, "b.bodyTooBig")
+		}
+		return errcode.WrapKey(errcode.BadRequest, err, "b.jsonUnparsable")
+	}
+	if k, dup := duplicateKey(body); dup {
+		// The name is the client's own text echoed back; a short one is
+		// enough to find it.
+		if r := []rune(k); len(r) > 64 {
+			k = string(r[:64]) + "…"
+		}
+		return errcode.NewKey(errcode.BadRequest, "b.jsonDuplicateField", k)
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(req); err != nil {
-		var maxErr *http.MaxBytesError
 		switch {
 		case errors.Is(err, io.EOF):
 			return errcode.NewKey(errcode.BadRequest, "b.bodyEmpty")
-		case errors.As(err, &maxErr):
-			return errcode.NewKey(errcode.BadRequest, "b.bodyTooBig")
 		default:
 			k, a := jsonErrorText(err)
 			return errcode.WrapKey(errcode.BadRequest, err, k, a...)
@@ -103,6 +120,84 @@ func bindJSON(c *gin.Context, req any) error {
 		return errcode.Invalid(fields...)
 	}
 	return nil
+}
+
+// duplicateKey finds a name that repeats within one JSON object.
+//
+// encoding/json keeps the last of two equal names and matches them to fields
+// without regard to case, so {"env":"dev","Env":"qa"} decodes as qa. A client
+// that pastes values into a JSON string — a shell pipeline, say — can then be
+// made to send a field it never meant to, and the last one silently wins.
+// Names are compared folded, the way the decoder matches them. That is right
+// only because no request body carries a map, where "App" and "app" would be
+// two honest keys; a request type that adds one needs exact comparison there.
+//
+// Malformed input is not reported here: the decode that follows says what is
+// wrong with it, in the same words as before.
+func duplicateKey(body []byte) (string, bool) {
+	type frame struct {
+		seen    map[string]bool // nil for an array
+		wantKey bool
+	}
+	var stack []*frame
+	// valueDone is called when a value ends; in an object the next string is
+	// a name again.
+	valueDone := func() {
+		if n := len(stack); n > 0 && stack[n-1].seen != nil {
+			stack[n-1].wantKey = true
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				stack = append(stack, &frame{seen: map[string]bool{}, wantKey: true})
+			case '[':
+				stack = append(stack, &frame{})
+			default:
+				if len(stack) == 0 {
+					return "", false
+				}
+				stack = stack[:len(stack)-1]
+				valueDone()
+			}
+		case string:
+			if n := len(stack); n > 0 && stack[n-1].seen != nil && stack[n-1].wantKey {
+				top := stack[n-1]
+				k := foldName(v)
+				if top.seen[k] {
+					return v, true
+				}
+				top.seen[k] = true
+				top.wantKey = false
+				continue
+			}
+			valueDone()
+		default:
+			valueDone()
+		}
+	}
+}
+
+// foldName maps every rune to the smallest one it case-folds with, so two
+// names are equal here exactly when strings.EqualFold says so — the same
+// equivalence encoding/json uses to match a name to a field.
+func foldName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			low = min(low, f)
+		}
+		b.WriteRune(low)
+	}
+	return b.String()
 }
 
 // jsonErrorText names what is wrong with the body, as a key and its

@@ -144,3 +144,61 @@ func TestBodyErrorsRenderInOneLanguage(t *testing.T) {
 		}
 	}
 }
+
+// encoding/json keeps the last of two equal names and matches names to
+// fields regardless of case, so a body assembled by pasting text into a
+// string could carry a second "env" that silently wins. bindJSON refuses any
+// name repeated within one object, compared the way the decoder compares.
+func TestBindJSONRefusesRepeatedNames(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	bind := func(body string) error {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/ci/releases", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		var req ciReleaseReq
+		return bindJSON(c, &req)
+	}
+	digest := `"digest":"sha256:` + strings.Repeat("a", 64) + `"`
+	for _, body := range []string{
+		`{"service":"order-api","env":"dev",` + digest + `,"reason":"x","env":"qa"}`,
+		`{"service":"order-api","env":"dev",` + digest + `,"reason":"x","Env":"qa"}`,
+		`{"service":"order-api","env":"dev",` + digest + `,"reason":"x","ENV":"qa"}`,
+		// U+212A KELVIN SIGN folds to k: the decoder treats it as one.
+		`{"service":"order-api","env":"dev",` + digest + `,"reason":"x","Kind":"a","kind":"b"}`,
+		`{"service":"order-api","env":"dev",` + digest + `,"commits":[{"id":"a","id":"b"}]}`,
+	} {
+		err := bind(body)
+		if err == nil {
+			t.Fatalf("%s: want it refused", body)
+		}
+		e := errcode.From(err)
+		if e.Code != errcode.BadRequest || e.Key != "b.jsonDuplicateField" {
+			t.Fatalf("%s: got %d %q", body, e.Code, e.Key)
+		}
+		for _, l := range i18n.Locales() {
+			if text := e.Text(l); text == "" || text == "b.jsonDuplicateField" {
+				t.Errorf("%s: renders as %q in %s", body, text, l)
+			}
+		}
+	}
+	// The same name in two different objects is two fields, not one twice.
+	ok := `{"service":"order-api","env":"qa",` + digest + `,` +
+		`"commits":[{"id":"a","title":"t"},{"id":"b","title":"u"}]}`
+	// Validation may still have its say; only the repeat check must not.
+	if err := bind(ok); err != nil && errcode.From(err).Key == "b.jsonDuplicateField" {
+		t.Fatalf("sibling objects refused as repeats: %v", err)
+	}
+}
+
+func TestDuplicateKeyLeavesMalformedInputToTheDecoder(t *testing.T) {
+	for _, body := range []string{``, `{`, `{"a":`, `[1,2`, `}`, `{"a":1}}`, `"a"`, `1`} {
+		if k, dup := duplicateKey([]byte(body)); dup {
+			t.Errorf("%q: reported %q as repeated", body, k)
+		}
+	}
+	// A value that happens to equal a name is not a name.
+	if _, dup := duplicateKey([]byte(`{"a":"a","b":["a","a"],"c":{"a":1}}`)); dup {
+		t.Error("values or nested names taken for repeats")
+	}
+}

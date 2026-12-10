@@ -378,11 +378,13 @@ notify-tide:
   script:
     - |
       if [ -z "${TIDE_WEBHOOK_URL:-}" ]; then echo "TIDE_WEBHOOK_URL is not set, skipping"; exit 0; fi
+      ` + ciJSONEscape + `
+      body="{\"status\":\"succeeded\",\"service\":\"$(j "$APP_NAME")\",\"env\":\"` + env + `\",\"image\":\"$(j "${IMAGE_REPO}:${IMAGE_TAG}")\",\"digest\":\"$(j "$IMAGE_DIGEST")\",\"commit\":\"$(j "$CI_COMMIT_SHA")\",\"pipeline\":\"$(j "$CI_PIPELINE_URL")\",\"actor\":\"$(j "$GITLAB_USER_LOGIN")\",\"reason\":\"$(j "$CI_COMMIT_TITLE")\"}"
       curl -sS -m 10 -X POST "$TIDE_WEBHOOK_URL" \
         -H "Authorization: Bearer $TIDE_TOKEN" \
         -H "Content-Type: application/json" \
         -H "Idempotency-Key: $IMAGE_DIGEST" \
-        -d "{\"status\":\"succeeded\",\"service\":\"$APP_NAME\",\"env\":\"` + env + `\",\"image\":\"${IMAGE_REPO}:${IMAGE_TAG}\",\"digest\":\"$IMAGE_DIGEST\",\"commit\":\"$CI_COMMIT_SHA\",\"pipeline\":\"$CI_PIPELINE_URL\",\"actor\":\"$GITLAB_USER_LOGIN\",\"reason\":\"$CI_COMMIT_TITLE\"}" \
+        -d "$body" \
         || echo "Could not reach Tide; the image is pushed and the release can be started there by hand"
   variables:
     TIDE_WEBHOOK_URL: "` + url + `"
@@ -400,15 +402,28 @@ notify-tide-failed:
   script:
     - |
       if [ -z "${TIDE_WEBHOOK_URL:-}" ]; then exit 0; fi
+      ` + ciJSONEscape + `
+      body="{\"status\":\"failed\",\"service\":\"$(j "$APP_NAME")\",\"env\":\"` + env + `\",\"stage\":\"$(j "$FAILED_STAGE")\",\"commit\":\"$(j "$CI_COMMIT_SHA")\",\"pipeline\":\"$(j "$CI_PIPELINE_URL")\",\"actor\":\"$(j "$GITLAB_USER_LOGIN")\",\"reason\":\"$(j "$CI_COMMIT_TITLE")\"}"
       # No digest to fall back on here, so the key has to be the job.
       curl -sS -m 10 -X POST "$TIDE_WEBHOOK_URL" \
         -H "Authorization: Bearer $TIDE_TOKEN" \
         -H "Content-Type: application/json" \
         -H "Idempotency-Key: ${CI_PIPELINE_ID}-${FAILED_STAGE}" \
-        -d "{\"status\":\"failed\",\"service\":\"$APP_NAME\",\"env\":\"` + env + `\",\"stage\":\"$FAILED_STAGE\",\"commit\":\"$CI_COMMIT_SHA\",\"pipeline\":\"$CI_PIPELINE_URL\",\"actor\":\"$GITLAB_USER_LOGIN\",\"reason\":\"$CI_COMMIT_TITLE\"}" \
+        -d "$body" \
         || true
 `
 }
+
+// ciJSONEscape is the shell function both jobs build their body with. A
+// commit title is whatever its author typed: pasted raw, a quote ends the
+// string early and the rest becomes JSON of the author's choosing — a second
+// "env", say, which the decoder would take over the first. Escaping here keeps
+// the pipeline working with any title; bindJSON refusing repeated names is
+// what holds against a snippet pasted before this one.
+//
+// POSIX tr and sed only, so it runs on busybox images; jq is often absent,
+// and a missing jq would fail inside "|| echo" without anyone noticing.
+const ciJSONEscape = `j() { printf '%s' "$1" | tr '\t\r\n' '   ' | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }`
 
 // withoutRequest detaches the background pass from the request that started
 // it: the client's connection closing must not cancel a release in progress.

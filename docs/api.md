@@ -25,7 +25,7 @@ Accept-Language: zh-CN  → {"code":1002,"msg":"请先登录"}
 |---:|---:|---|---|
 | 0 | 200 | ok | |
 | **通用** ||||
-| 1001 | 400 | 请求格式错误 | JSON 无法解析、未知字段、body 过大 |
+| 1001 | 400 | 请求格式错误 | JSON 无法解析、未知字段、同一对象里字段重复（大小写不同也算）、body 过大 |
 | 1002 | 401 | 请先登录 | 无 session 或已过期 |
 | 1003 | 403 | 没有权限 | 非管理员 / 无环境权限 |
 | 1004 | 404 | 资源不存在 | |
@@ -478,7 +478,8 @@ CI 建的单：`createdBy` 是 `ci:<令牌id>`（据此区分人和 CI），`cre
 
 ### `GET /api/v1/ci/snippet?env=`
 生成可直接粘贴的流水线步骤（`ci.manage` 或 `settings.manage`）→ `{ env, mode, url, variable, snippet }`。
-片段里**不含令牌**，令牌由 GitLab 变量提供。
+片段里**不含令牌**，令牌由 GitLab 变量提供。字段值（提交标题、服务名等）先经片段里的 shell 函数转义再拼进 JSON，
+只用 POSIX `tr` / `sed`，不依赖 jq。
 
 ## 审计
 

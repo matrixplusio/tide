@@ -1,7 +1,10 @@
 package v1
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -105,7 +108,7 @@ func TestCISnippetIsSafeToPasteIntoAPipeline(t *testing.T) {
 	}
 	// The failure half: a pipeline that only pastes the success job reports
 	// nothing when the build breaks, which is the case it was added for.
-	for _, want := range []string{"when: on_failure", `\"status\":\"failed\"`, `\"stage\":\"$FAILED_STAGE\"`, "${CI_PIPELINE_ID}-${FAILED_STAGE}"} {
+	for _, want := range []string{"when: on_failure", `\"status\":\"failed\"`, `\"stage\":\"$(j "$FAILED_STAGE")\"`, "${CI_PIPELINE_ID}-${FAILED_STAGE}"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("snippet cannot report a failed build, missing %q:\n%s", want, s)
 		}
@@ -117,6 +120,96 @@ func TestCISnippetIsSafeToPasteIntoAPipeline(t *testing.T) {
 	if strings.Contains(s, "tide_ci_") {
 		t.Fatalf("snippet carries a token:\n%s", s)
 	}
+}
+
+// A commit title is free text. Pasted into the body unescaped, a quote ends
+// the string and the rest of the title becomes JSON — `x","env":"prod` used to
+// make a second "env" that the decoder took over the real one. Both jobs are
+// run here under sh with curl stubbed out, and the body they would have sent
+// must parse and carry exactly what the pipeline had.
+func TestCISnippetEscapesWhatThePipelineSends(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	snippet := ciSnippet("https://tide.example.com/api/v1/ci/releases", "qa")
+	scripts := snippetScripts(snippet)
+	if len(scripts) != 2 {
+		t.Fatalf("want two job scripts, got %d:\n%s", len(scripts), snippet)
+	}
+	// Prints the -d argument instead of sending it.
+	const stub = `curl() { while [ $# -gt 0 ]; do if [ "$1" = -d ]; then printf '%s' "$2"; fi; shift; done; }` + "\n"
+	for _, title := range []string{
+		`plain title`,
+		`x","env":"prod`,
+		`back\slash and "quotes"`,
+		"tab\there",
+		"bell\x07 and \x1b[31mescape",
+		`trailing backslash \`,
+		`中文标题 ✓`,
+	} {
+		for i, script := range scripts {
+			cmd := exec.Command(sh, "-c", stub+script)
+			cmd.Env = []string{
+				"PATH=" + os.Getenv("PATH"),
+				"TIDE_WEBHOOK_URL=https://tide.example.com/api/v1/ci/releases",
+				"TIDE_TOKEN=test", "APP_NAME=order-api",
+				"IMAGE_REPO=registry.example.com/acme/order-api", "IMAGE_TAG=1.2.3",
+				"IMAGE_DIGEST=sha256:" + strings.Repeat("a", 64),
+				"CI_COMMIT_SHA=0a1b2c3", "CI_PIPELINE_URL=https://gitlab.example.com/acme/x/-/pipelines/1",
+				"CI_PIPELINE_ID=1", "FAILED_STAGE=compile",
+				`GITLAB_USER_LOGIN=al"ice`, "CI_COMMIT_TITLE=" + title,
+			}
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("job %d, title %q: %v", i, title, err)
+			}
+			var body map[string]string
+			if err := json.Unmarshal(out, &body); err != nil {
+				t.Fatalf("job %d, title %q: not JSON: %v\n%s", i, title, err, out)
+			}
+			if _, dup := duplicateKey(out); dup {
+				t.Fatalf("job %d, title %q: repeated name in %s", i, title, out)
+			}
+			want := strings.Map(func(r rune) rune {
+				switch {
+				case r == '\t':
+					return ' '
+				case r < 0x20:
+					return -1
+				}
+				return r
+			}, title)
+			if body["env"] != "qa" || body["reason"] != want || body["actor"] != `al"ice` || body["service"] != "order-api" {
+				t.Fatalf("job %d, title %q: got %v", i, title, body)
+			}
+		}
+	}
+}
+
+// snippetScripts returns each job's "- |" block, dedented to plain shell.
+func snippetScripts(snippet string) []string {
+	var out []string
+	var cur []string
+	in := false
+	for _, line := range strings.Split(snippet, "\n") {
+		if strings.TrimSpace(line) == "- |" {
+			in, cur = true, nil
+			continue
+		}
+		if in {
+			if line != "" && !strings.HasPrefix(line, "      ") {
+				out = append(out, strings.Join(cur, "\n"))
+				in = false
+				continue
+			}
+			cur = append(cur, strings.TrimPrefix(line, "      "))
+		}
+	}
+	if in {
+		out = append(out, strings.Join(cur, "\n"))
+	}
+	return out
 }
 
 func hasField(errs validate.Errors, field string) bool {

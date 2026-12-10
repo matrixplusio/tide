@@ -305,6 +305,7 @@ var enBind = map[Key]string{ //nolint:gosec // G101: message templates, not cred
 	"b.badJSON":              "Malformed request: %s",
 	"b.bodyEmpty":            "The request body cannot be empty",
 	"b.bodyTooBig":           "The request body is too large",
+	"b.jsonDuplicateField":   "Field %s appears more than once",
 	"b.jsonUnknownField":     "Unknown field %s",
 	"b.jsonUnparsable":       "The JSON could not be parsed",
 	"b.jsonWrongType":        "Field %s has the wrong type",

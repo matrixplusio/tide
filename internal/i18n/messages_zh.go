@@ -310,6 +310,7 @@ var zhCNBind = map[Key]string{ //nolint:gosec // G101: message templates, not cr
 	"b.badJSON":              "请求格式错误：%s",
 	"b.bodyEmpty":            "请求体不能为空",
 	"b.bodyTooBig":           "请求体过大",
+	"b.jsonDuplicateField":   "字段 %s 重复出现",
 	"b.jsonUnknownField":     "包含未知字段 %s",
 	"b.jsonUnparsable":       "JSON 无法解析",
 	"b.jsonWrongType":        "字段 %s 类型错误",
