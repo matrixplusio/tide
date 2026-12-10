@@ -229,6 +229,11 @@ a.row:focus-visible, .row.tap:focus-visible { outline-offset: -2px; }
 .note { font-size: 11.5px; color: var(--ink2); padding: 7px 4px 0; }
 .empty { padding: 18px 12px; color: var(--ink2); text-align: center; font-size: 12.5px; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Long free text — an upstream's error, say — kept to three lines until asked
+   for more. pre-wrap keeps the line breaks it came with; anywhere lets a URL
+   or digest with no spaces break instead of running out of the row. */
+.clamp3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wraptext { white-space: pre-wrap; overflow-wrap: anywhere; }
 .inset { padding: 0 12px 10px; }
 .audit-item { position: relative; }
 .audit-item:not(:last-child)::after { content: ""; position: absolute; left: 12px; right: 0; bottom: 0; height: .5px; background: var(--sep2); }

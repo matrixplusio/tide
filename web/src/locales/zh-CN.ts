@@ -1791,6 +1791,8 @@ const zhCN = {
     intakes: '收到的通知',
     noIntakes: '还没有收到通知',
     byActor: '{{actor}} 触发',
+    showMore: '展开',
+    showLess: '收起',
     filterLabel: '按状态筛选',
     filterAll: '全部',
     filterWaiting: '等待制品',

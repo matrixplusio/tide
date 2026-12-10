@@ -1789,6 +1789,8 @@ const en: Messages = {
     intakes: 'What CI reported',
     noIntakes: 'Nothing reported yet',
     byActor: 'triggered by {{actor}}',
+    showMore: 'Show more',
+    showLess: 'Show less',
     filterLabel: 'Filter by state',
     filterAll: 'All',
     filterWaiting: 'Waiting for the image',

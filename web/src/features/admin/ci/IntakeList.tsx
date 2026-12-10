@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { fmtTime } from '../../../lib/format'
 import { useMe } from '../../../app/session'
@@ -99,6 +99,7 @@ export function IntakeList() {
               <div className="grow">
                 <div className="t ellipsis">
                   {x.service} <span className="muted">→ {x.env}</span>
+                  <span className={DOT[x.status] === 'bad' ? 'red' : 'muted'}>{' · '}{statusLabel(x.status)}</span>
                   {x.stage && <span className="muted">{' · '}{x.stage}</span>}
                   {x.releaseId && (
                     <>
@@ -112,9 +113,9 @@ export function IntakeList() {
                 <div className="d ellipsis">
                   {x.actor ? t('ci.byActor', { actor: x.actor }) + ' · ' : ''}
                   {fmtTime(x.createdAt)}
-                  {x.error ? ` · ${x.error}` : ''}
-                  {x.warning ? ` · ${x.warning}` : ''}
                 </div>
+                {x.error && <IntakeMessage text={x.error} tone="red" />}
+                {x.warning && <IntakeMessage text={x.warning} tone="orange" />}
               </div>
               <span className="v nowrap mono muted">{x.digest ? `${x.digest.slice(0, 19)}…` : '—'}</span>
             </Row>
@@ -123,5 +124,40 @@ export function IntakeList() {
       )}
       {intakes.data && <Pager page={page} pageSize={INTAKES_PAGE_SIZE} total={intakes.data.total} onChange={setPage} />}
     </>
+  )
+}
+
+// The reason is what the reader came for — which label is missing, which
+// project Kargo cannot find — and it is often longer than a line. On the
+// same line as the time it was cut to an ellipsis with no way to read the
+// rest. It gets its own lines now, three of them, and the rest one click away.
+export function IntakeMessage({ text, tone }: { text: string; tone: 'red' | 'orange' }) {
+  const { t } = useTranslation()
+  const ref = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  // Measured, not guessed from the length: how many characters fit in three
+  // lines depends on the window, and a toggle that expands nothing is noise.
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || open) return
+    const check = () => setOverflows(el.scrollHeight > el.clientHeight + 1)
+    check()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [text, open])
+  return (
+    <div className={`d ${tone}`}>
+      <div ref={ref} className={open ? 'wraptext' : 'clamp3'}>
+        {text}
+      </div>
+      {(overflows || open) && (
+        <button type="button" className="linklike refresh" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? t('ci.showLess') : t('ci.showMore')}
+        </button>
+      )}
+    </div>
   )
 }
