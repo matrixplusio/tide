@@ -1512,7 +1512,7 @@ const zhCN = {
     discoverOff: '关闭（只认流水线的通知）',
     discoverAs: '开启，以令牌 {{name}} 的身份',
     discoverUnknown: '令牌 {{id}}（已吊销或看不到）',
-    discoverHint: '流水线通知不到 Tide 时用：Tide 每分钟自己查一次 Kargo，发现新镜像就当作收到了 CI 通知，按上面的 CI 触发方式处理。开启时已有的镜像不算新的。镜像上的 org.opencontainers.image.revision / source 和 tide.io/pipeline、actor、reason、jira 标签会作为构建信息显示。吊销令牌即停止',
+    discoverHint: '流水线通知不到 Tide 时用：Tide 每分钟自己查一次 Kargo，发现新镜像就当作收到了 CI 通知，按上面的 CI 触发方式处理。开启时已有的镜像不算新的。镜像上的 org.opencontainers.image.revision / source 和 tide.io/pipeline、actor、reason、jira 标签会作为构建信息显示。想不等这一分钟，可在镜像仓库配推送 webhook 指向 /api/v1/ci/registry，认证头填这个令牌（Bearer）。吊销令牌即停止',
     ci: 'CI 触发方式',
     ciOff: '关闭',
     ciApprove: '建单，等人确认',

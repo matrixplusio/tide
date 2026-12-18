@@ -2,8 +2,11 @@ package v1
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -446,4 +449,153 @@ func (r *ciReleaseReq) commits() []pg.CICommit {
 		out = append(out, pg.CICommit{ID: strings.TrimSpace(c.ID), Title: strings.TrimSpace(c.Title), Author: strings.TrimSpace(c.Author), At: at})
 	}
 	return out
+}
+
+// A registry's push event (Harbor's default webhook format). It is
+// authenticated by a CI token like a pipeline, sent as the webhook's auth
+// header, and counts only for environments that discover builds with it.
+
+// maxRegistryBody bounds the event. Harbor's is well under a kilobyte per
+// pushed tag.
+const maxRegistryBody = 64 << 10
+
+// maxRegistryResources bounds the images one event may name. A push names
+// one; the bound is for whoever holds the token.
+const maxRegistryResources = 10
+
+var reTag = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+
+// harborEvent is the part of Harbor's payload Tide reads. Unknown fields are
+// expected: the payload carries far more than this.
+type harborEvent struct {
+	Type      string `json:"type"`
+	EventData struct {
+		Resources []harborResource `json:"resources"`
+	} `json:"event_data"`
+}
+
+type harborResource struct {
+	Digest      string `json:"digest"`
+	Tag         string `json:"tag"`
+	ResourceURL string `json:"resource_url"`
+}
+
+// pushes checks every resource and returns the images with a tag. A push
+// by digest alone is skipped, not refused: there is nothing a warehouse
+// could select it by.
+func (e *harborEvent) pushes() ([]ci.Push, error) {
+	res := e.EventData.Resources
+	if len(res) == 0 || len(res) > maxRegistryResources {
+		return nil, errcode.Invalid(errcode.FieldError{Field: "event_data.resources", Key: "ci.resourceCount", Args: []any{maxRegistryResources}})
+	}
+	var out []ci.Push
+	var errs []errcode.FieldError
+	for i, r := range res {
+		f := func(name string) string { return fmt.Sprintf("event_data.resources.%d.%s", i, name) }
+		digest := strings.ToLower(strings.TrimSpace(r.Digest))
+		if !reDigest.MatchString(digest) {
+			errs = append(errs, errcode.FieldError{Field: f("digest"), Key: "r.digestFormat"})
+		}
+		if r.Tag == "" {
+			continue
+		}
+		if !reTag.MatchString(r.Tag) {
+			errs = append(errs, errcode.FieldError{Field: f("tag"), Key: "ci.tagFormat"})
+			continue
+		}
+		image, ok := strings.CutSuffix(r.ResourceURL, ":"+r.Tag)
+		if !ok {
+			errs = append(errs, errcode.FieldError{Field: f("resource_url"), Key: "ci.resourceURL"})
+			continue
+		}
+		if !reImageRef.MatchString(image) || !strings.Contains(image, "/") || strings.Contains(image, "//") {
+			errs = append(errs, errcode.FieldError{Field: f("resource_url"), Key: "ci.imageFormat"})
+			continue
+		}
+		out = append(out, ci.Push{Image: image, Tag: r.Tag, Digest: digest})
+	}
+	if len(errs) > 0 {
+		return nil, errcode.Invalid(errs...)
+	}
+	return out, nil
+}
+
+func readHarborEvent(c *gin.Context) (*harborEvent, error) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRegistryBody)
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, errcode.NewKey(errcode.BadRequest, "b.bodyTooBig")
+		}
+		return nil, errcode.WrapKey(errcode.BadRequest, err, "b.jsonUnparsable")
+	}
+	// Two "type" keys would let a reader other than this one see another
+	// event than Tide acted on.
+	if k, dup := duplicateKey(body); dup {
+		if r := []rune(k); len(r) > 64 {
+			k = string(r[:64]) + "…"
+		}
+		return nil, errcode.NewKey(errcode.BadRequest, "b.jsonDuplicateField", k)
+	}
+	var ev harborEvent
+	if err := json.Unmarshal(body, &ev); err != nil {
+		k, a := jsonErrorText(err)
+		return nil, errcode.WrapKey(errcode.BadRequest, err, k, a...)
+	}
+	return &ev, nil
+}
+
+// ciRegistry takes a registry's push event. It answers as soon as the event
+// is checked; finding the services and recording intakes happens after.
+func (a *API) ciRegistry(c *gin.Context) {
+	ev, err := readHarborEvent(c)
+	if err != nil {
+		respond.Fail(c, err)
+		return
+	}
+	// Other events are answered with success once the token is, or the
+	// registry would retry them: a deleted tag or a scan result is nothing
+	// to act on. Said in the log, because a webhook sending another payload
+	// format would otherwise do nothing without a word.
+	var pushes []ci.Push
+	if ev.Type == "PUSH_ARTIFACT" {
+		if pushes, err = ev.pushes(); err != nil {
+			respond.Fail(c, err)
+			return
+		}
+	} else {
+		zap.L().Info("ci registry: event ignored", zap.String("type", clipType(ev.Type)), zap.String("request_id", c.GetString("request_id")))
+	}
+	switch err := a.CI.Pushed(withoutRequest(c), ciTokenOf(c), pushes); {
+	case errors.Is(err, ci.ErrNotDiscovering):
+		respond.Fail(c, errcode.NewKey(errcode.Forbidden, "ci.notDiscovering"))
+	case errors.Is(err, ci.ErrBusy):
+		respond.FailCode(c, errcode.RateLimited, "")
+	case err != nil:
+		respond.Fail(c, err)
+	default:
+		respond.OK(c, registryView{Queued: len(pushes)})
+	}
+}
+
+// clipType keeps an unknown event type fit for a log line: it is the
+// caller's text.
+func clipType(t string) string {
+	t = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, t)
+	if r := []rune(t); len(r) > 64 {
+		return string(r[:64])
+	}
+	return t
+}
+
+// registryView is how many images were taken for looking; whether any
+// became an intake is in the intake list.
+type registryView struct {
+	Queued int `json:"queued"`
 }

@@ -1,6 +1,7 @@
 package ci
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -133,6 +134,9 @@ type discoverJob struct {
 	tok *pg.CIToken
 	env string
 	d   *catalog.Deployment
+	// source is what the audit trail calls an intake this job makes:
+	// SourceRegistry when a push event asked for the look.
+	source string
 }
 
 // sweep runs the jobs in turn from start, each under its own read limit,
@@ -243,7 +247,36 @@ func (s *Service) discoverService(ctx context.Context, j discoverJob) error {
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoverWrite)
 	defer cancel()
-	return s.ingest(wctx, tok, env, d.Service, cands.Items, labels, liveOf(d, cands.StageFreight))
+	return s.ingestLocked(wctx, tok, cmp.Or(j.source, SourceDiscovery), env, d.Service, cands.Items, labels, liveOf(d, cands.StageFreight))
+}
+
+// maxLocked bounds the service locks this process holds at once: each holds
+// a pool connection while the work it guards needs others.
+const maxLocked = 4
+
+// ingestLocked is ingest under the service's lock. A service is read from
+// more than one place — discovery's pass and the looks a registry's push
+// asks for, on any replica — and two ingests that each read the mark before
+// the other moved it would each report a build: the newest, and an older
+// one the other read first. Under the lock the second reads the mark the
+// first moved, and its older pick is no longer new. When the lock is held
+// elsewhere, or this process holds too many, the service is skipped: the
+// next look or pass reads it again.
+func (s *Service) ingestLocked(ctx context.Context, tok *pg.CIToken, source, env, service string, cands []plan.Candidate,
+	labels func(plan.Candidate) (map[string]string, error), now live) error {
+	if s.locked.Add(1) > maxLocked {
+		s.locked.Add(-1)
+		zap.L().Debug("ci discovery: too many services being judged, left for later", zap.String("service", service), zap.String("env", env))
+		return nil
+	}
+	defer s.locked.Add(-1)
+	ok, err := pg.TryLocked(ctx, s.PG.DB(), pg.LockClassCIService, env+"/"+service, func() error {
+		return s.ingest(ctx, tok, source, env, service, cands, labels, now)
+	})
+	if err == nil && !ok {
+		zap.L().Debug("ci discovery: service being judged elsewhere, left for later", zap.String("service", service), zap.String("env", env))
+	}
+	return err
 }
 
 // live is what the stage runs. freight is the stage's freight as read this
@@ -270,7 +303,7 @@ func liveOf(d *catalog.Deployment, stageFreight string) live {
 // creation time. Reporting each of them would release whichever one did not
 // fail first, which is how an older image ends up replacing the running one.
 // Hence also: nothing older than what runs, and not what runs.
-func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service string, cands []plan.Candidate,
+func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, source, env, service string, cands []plan.Candidate,
 	labels func(plan.Candidate) (map[string]string, error), now live) error {
 	mark, seen, ok, err := s.PG.CI.DiscoveryMark(ctx, env, service)
 	if err != nil {
@@ -303,7 +336,7 @@ func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service stri
 			return nil
 		}
 	case pickNew:
-		if err := s.report(ctx, tok, env, service, c, labels); err != nil {
+		if err := s.report(ctx, tok, env, service, c, labels, source); err != nil {
 			// Left where it was, so the next pass tries again.
 			return err
 		}
@@ -319,7 +352,7 @@ func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service stri
 // Refusals are recorded and announced by Accept and are an answer; any other
 // error is not, and is returned so the mark does not move past the image.
 func (s *Service) report(ctx context.Context, tok *pg.CIToken, env, service string, c plan.Candidate,
-	labels func(plan.Candidate) (map[string]string, error)) error {
+	labels func(plan.Candidate) (map[string]string, error), source string) error {
 	// A pipeline may have reported this image after all, under a key of its
 	// own choosing; or it came round again. Either way it is not new.
 	known, err := s.PG.CI.KnownDigest(ctx, service, env, c.Digest)
@@ -331,16 +364,20 @@ func (s *Service) report(ctx context.Context, tok *pg.CIToken, env, service stri
 		return err
 	}
 	req := fromLabels(l)
-	req.Service, req.Env, req.Digest, req.Image, req.Source = service, env, c.Digest, imageRef(c), SourceDiscovery
-	if _, _, err := s.Accept(ctx, tok, req); err != nil {
+	req.Service, req.Env, req.Digest, req.Image, req.Source = service, env, c.Digest, imageRef(c), source
+	_, accepted, err := s.Accept(ctx, tok, req)
+	if err != nil {
 		if refused(err) {
-			zap.L().Warn("ci discovery: the new build was refused", zap.String("service", service), zap.String("env", env),
+			zap.L().Warn("ci "+source+": the new build was refused", zap.String("service", service), zap.String("env", env),
 				zap.String("digest", c.Digest), zap.Error(err))
 			return nil
 		}
 		return err
 	}
-	zap.L().Info("ci discovery: new build", zap.String("service", service), zap.String("env", env), zap.String("digest", c.Digest))
+	if !accepted {
+		return nil
+	}
+	zap.L().Info("ci "+source+": new build", zap.String("service", service), zap.String("env", env), zap.String("digest", c.Digest))
 	return nil
 }
 

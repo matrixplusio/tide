@@ -304,14 +304,14 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	t0 := time.Now().Add(-time.Hour)
 	labels := func(plan.Candidate) (map[string]string, error) { return map[string]string{LabelActor: "alice"}, nil }
 
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels, live{}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestA)); err == nil {
 		t.Fatal("an image that was already there became an intake")
 	}
 	// Nor on the next look, with nothing new beside it.
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels, live{}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestA)); err == nil {
@@ -319,7 +319,7 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	}
 
 	later := []plan.Candidate{cand(digestA, t0), cand(digestB, t0.Add(time.Minute))}
-	if err := x.ingest(ctx, tok, "dev", "cart", later, labels, live{}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", later, labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	in, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB))
@@ -336,7 +336,7 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	if err := x.PG.CI.Resolve(ctx, in.ID, pg.IntakeFailed, "", "boom"); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.ingest(ctx, tok, "dev", "cart", later, labels, live{}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", later, labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); again.Status != pg.IntakeFailed {
@@ -350,7 +350,7 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	if _, _, ok, _ := x.PG.CI.DiscoveryMark(ctx, "dev", "cart"); ok {
 		t.Error("the mark survived discovery being turned off")
 	}
-	if err := x.ingest(ctx, tok, "dev", "cart", append(later, cand(digestC, t0.Add(2*time.Minute))), labels, live{}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", append(later, cand(digestC, t0.Add(2*time.Minute))), labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestC)); err == nil {
@@ -374,18 +374,18 @@ func TestIngestWaitsForTheBuildTimes(t *testing.T) {
 	running := cand(digestA, t0)
 	running.Current, running.BuiltAt = true, &built
 	none := func(plan.Candidate) (map[string]string, error) { return nil, nil }
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, live{cached: "running"}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{running}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	next := cand(digestB, t0.Add(time.Minute))
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err == nil {
 		t.Fatal("a build of unknown age was reported")
 	}
 	next.BuiltAt = &rebuilt
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err != nil {
@@ -408,14 +408,14 @@ func TestIngestMovesPastAReportedBuildOfUnknownAge(t *testing.T) {
 	none := func(plan.Candidate) (map[string]string, error) { return nil, nil }
 	running := cand(digestA, t0)
 	running.Current = true
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, live{cached: "running"}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{running}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := x.Accept(ctx, tok, Request{Service: "cart", Env: "dev", Digest: digestB}); err != nil {
 		t.Fatal(err)
 	}
 	next := cand(digestB, t0.Add(time.Minute))
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if mark, _, _, _ := x.PG.CI.DiscoveryMark(ctx, "dev", "cart"); !mark.Equal(t0.Add(time.Minute)) {
@@ -436,10 +436,10 @@ func TestIngestRetriesWhenLabelsTimeOut(t *testing.T) {
 	}
 	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
 	slow := func(plan.Candidate) (map[string]string, error) { return nil, slowReadError{context.DeadlineExceeded} }
-	if err := x.ingest(ctx, tok, "dev", "cart", nil, slow, live{}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", nil, slow, live{}); err != nil {
 		t.Fatal(err)
 	}
-	err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestB, t0)}, slow, live{})
+	err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{cand(digestB, t0)}, slow, live{})
 	if !errors.As(err, new(slowReadError)) {
 		t.Errorf("got %v, want the slow read passed on", err)
 	}
@@ -465,13 +465,13 @@ func TestIngestDoesNotRepeatAPipelinesReport(t *testing.T) {
 	}
 	t0 := time.Now().Add(-time.Hour)
 	none := func(plan.Candidate) (map[string]string, error) { return nil, nil }
-	if err := x.ingest(ctx, tok, "dev", "cart", nil, none, live{}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", nil, none, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := x.Accept(ctx, tok, Request{Service: "cart", Env: "dev", Digest: digestB, Key: "pipeline-42"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestB, t0)}, none, live{}); err != nil {
+	if err := x.ingest(ctx, tok, SourceDiscovery, "dev", "cart", []plan.Candidate{cand(digestB, t0)}, none, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err == nil {

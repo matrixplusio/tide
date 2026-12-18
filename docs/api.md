@@ -58,7 +58,7 @@ Accept-Language: zh-CN  → {"code":1002,"msg":"请先登录"}
 | 2024 | 404 | 授权不存在 | |
 | 2025 | 404 | 组不存在 | |
 | 2026 | 409 | 组已存在 | |
-| 2030 | 401 | CI 令牌无效或已撤销 | 只用于 `/ci/releases`；撤销和不存在给同一个答复 |
+| 2030 | 401 | CI 令牌无效或已撤销 | 只用于 `/ci/releases`、`/ci/registry`；撤销和不存在给同一个答复 |
 | **发布单** ||||
 | 3001 | 404 | 发布单不存在 | |
 | 3002 | 409 | 该服务在这个环境已有进行中的发布单 | |
@@ -406,7 +406,7 @@ base64、更新还得带被替换文件的 blob SHA；创建分支的方式也�
 CI 建的单：`createdBy` 是 `ci:<令牌id>`（据此区分人和 CI），`createdByName` 是上报里的 `actor`（触发流水线的人，为空时退回令牌名），`ciToken` 是令牌名。
 详情里的 `changes`（按条目）`note` 取值：`firstDeploy`（没有正在运行的上一版可比）、`noBuild`、`noHistory`、`tooFar`。
 `Release.source` 是 `"ui"`（默认）或 `"ci"`。`automatic` 表示**没有人放行**（CI 建的单且确认主体就是那个令牌）；
-它是推断出来的，成立的前提是令牌只能打 `/ci/releases`，够不到确认端点。
+它是推断出来的，成立的前提是令牌只能打 `/ci/releases` 和 `/ci/registry`，够不到确认端点。
 
 ## CI 触发发布
 
@@ -416,7 +416,7 @@ CI 建的单：`createdBy` 是 `ci:<令牌id>`（据此区分人和 CI），`cre
 ### `POST /api/v1/ci/releases`
 
 **不走会话**，用 `Authorization: Bearer <令牌>` 认证（令牌在设置 → CI 触发里创建）。
-这是令牌唯一能打的端点。
+令牌只能打这个端点和下面的 `/ci/registry`。
 
 构建**成功和失败都打这个端点**，用 `status` 区分。失败只做通知，不产生任何发布单。
 
@@ -466,6 +466,32 @@ CI 建的单：`createdBy` 是 `ci:<令牌id>`（据此区分人和 CI），`cre
 - 错误：1002（没带令牌）、2030（令牌无效或已撤销）、1004（环境不存在）、3020（环境未开启 CI 发布，**失败不适用**）、4006（服务未部署到该环境，**失败不适用**）、1007。
   失败只要环境名存在就收：3020 回答的是「这个环境接不接 CI 发的版」，而失败根本没在申请发版。
   否则恰好是那些没开自动发布的环境，构建坏了反而最安静。
+
+### `POST /api/v1/ci/registry`
+
+镜像仓库的推送事件（Harbor 默认格式的 webhook），让开了仓库发现的环境**不等每分钟一轮**。
+事件只说「仓库里到了什么」，不说发到哪个服务、要不要发，所以它**不直接建单**：Tide 让 Kargo 立刻去看，
+Kargo 收了（按它自己 Warehouse 的规则）再由仓库发现照常判断、建单。之后与 `/ci/releases` 一样按环境的 `ci` 处理。
+
+- 认证同样是 `Authorization: Bearer <令牌>`（Harbor 的 webhook 填在认证头里），但令牌**只对以它做仓库发现的环境生效**
+  （环境的 `discover` 等于这个令牌，且 `ci` 不是 `off`）；没有这样的环境回 1003，任何事件类型都一样（推送事件格式不合格时先回 1007），配错了在仓库那边就能看到。
+  每次读之前都重新检查：处理中途吊销令牌或关掉发现，立即停止。
+- **令牌存放在镜像仓库的 webhook 配置里**：能看到这份配置（仓库的项目管理员、仓库的数据库或备份）的人，也能拿它调 `/ci/releases`，
+  指定任意镜像发到任何开了 CI 的环境。为仓库**单独建一个令牌**，不给流水线用；webhook 地址用 HTTPS。
+- 只处理 `type` 为 `PUSH_ARTIFACT` 的事件；其他类型回 `{ "queued": 0 }`，日志记一行（`ci registry: event ignored`），免得仓库重试。
+- 读 `event_data.resources[]` 的 `digest`、`tag`、`resource_url`：1–10 个，`digest` 须为 `sha256:` 加 64 位十六进制，
+  `tag` 按 OCI 规则，`resource_url` 须是镜像地址加 `:tag`；不合格回 1007。没有 tag 的（按 digest 推送）跳过。请求体 ≤ 64 KiB，
+  重复的键拒收；其余字段不看。
+- 校验通过即回 `{ "queued": n }`，之后在后台处理：每个副本同时处理的事件至多 16 个，超出回 429（没赶上的由仓库发现兜底）；每个事件限时 2 分钟。
+- 后台对每个这样的环境，找**在跑的镜像属于同一仓库**（只比路径，不比仓库主机名）且有 Kargo Stage 的服务（从没跑过这个仓库镜像的新服务
+  留给每分钟一轮），让它们的 Warehouse 立刻去看一次，然后在约 5、15、30、60、90 秒后读这些服务的 Freight，判断规则与仓库发现完全相同
+  （见环境的 `discover`：每个服务只报最新一个、不是在跑的、不比它构建得早；Stage 不直接从 Warehouse 取镜像的不报）。
+  某个服务的发现标记一动（新 Freight 已判断过）就不再读它；读完还没动的，交给仓库发现。
+  发现还没看过的服务（没有标记：刚开启、刚部署进来）整个交给每分钟一轮，不让 Kargo 先去看——第一次看只记下当时最新的 Freight，抢在前面会把刚推的镜像算成「开启时已有的」。
+  事件里的主机名、tag、digest 都不参与判断和对外请求：收不收哪个 tag 由 Kargo 决定，镜像按 Freight 里的仓库地址读。
+- 同一构建的几个 tag 各来一个事件、以及每分钟一轮，可能在不同副本上同时看同一个服务：判断时按「环境/服务」加数据库咨询锁，同一时刻只有一处在判断，后来的跳过、下次再读；每个副本同时最多持 4 把。
+- 由此建的单与仓库发现建的相同，审计 `ci.intake` 的 `source` 为 `registry`。
+- 结果不在响应里（已经回了），看通知列表和日志（`ci registry:`）。
 
 ### `GET /api/v1/ci/intakes?status=&service=&env=&page=&page_size=`
 收到的通知与结果（`releases.view`）。`service` 匹配服务名的任意一部分（不区分大小写，按字面匹配），`env` 精确匹配，可与 `status` 组合。`status` ∈ `waiting` / `released` / `failed` / `expired` / `build_failed` / `rejected` / `ready`。`ready` 只出现在 `ci=notify` 的环境：Kargo 已发现这个 digest 的版本，可以在 Tide 里选，没有建发布单。
@@ -626,7 +652,7 @@ POST `{ id, name, description, permissions }`；PUT `{ name, description, permis
 | `system` | settings.manage | 通用 |
 
 - `Upstream = { name, kargoUrl, kargoToken🔒, argocdUrl, argocdToken🔒, registryUrl, registryUser, registryToken🔒, insecureTls, grafanaUrl? }`
-- `Environment = { name, displayName, tier: Tier, description, upstream, promotesFrom, ci, discover? }`：`name` 规则 `^[a-z][a-z0-9-]{0,31}$`；`displayName` ≤ 32；`description` ≤ 200；`upstream` 可为空（未接入），非空时必须存在；`promotesFrom` 可为空，非空时必须是排在它前面的环境（跨站点验证来源，见候选制品 `gate`）；`ci` ∈ `off`（默认，拒绝 CI 调用）/ `notify`（只让 Kargo 立即去发现新镜像，找到后上报记为 `ready`，不建单；发布策略的 Jira、原因、封版不适用）/ `approve`（建单等人确认）/ `auto`（直接发布，该环境若配了审批规则仍走审批）；`discover` 为 CI 令牌 ID，非空即开启仓库发现：流水线通知不到 Tide 时，Tide 每分钟自己读一次该环境各服务（只限直接从 Warehouse 取镜像的 Stage）的 Freight，每个服务每轮至多把一个新镜像按收到该令牌的 CI 通知处理：开启后出现的最新一个，且不是当前在跑的、也不比它构建得早（Warehouse 重建时旧镜像会以新时间重现，这样不会回滚）；「在跑的」以本轮读到的 Stage 为准，其构建时间优先取其 Freight，读不到时才用目录里同仓库、有 digest 的在跑镜像，且仅当目录看到的就是这条 Freight 时（别的仓库的镜像如 sidecar、仓库里查不到的占位镜像都不算在跑）；构建时间仍读不到（镜像仓库不可达、限流、镜像没写构建时间）时不上报，等读到再报，日志里对每个镜像告警一次（已由流水线报过的除外）。镜像须带真实构建时间：可复现构建（构建时间固定为 1970、1980 年）的镜像防回滚不起作用。发现在单独的后台循环里跑，不耽误 CI 通知的处理；每个服务读取限时 20 秒，读取超时（含镜像标签）不建单、下轮重试，某个上游超时后本轮跳过它的其余服务；每轮约 50 秒内开始的服务做完为止，没轮到的下一轮先看。同一服务、环境、digest 已有通知（含流水线以自定义幂等键发来的）就不再建；开启时已有的不算；关掉或吊销令牌后再开从当时重新算起。令牌须存在且未吊销，`ci` 不能为 `off`；开启、换令牌，以及已开启时改 `ci` 或 `upstream`，需要 `ci.manage` 或 `settings.manage`；吊销令牌即停止。开启后，发布的门槛是镜像仓库的推送权限而不是 CI 令牌：能往被监视仓库推镜像就能触发发布（`auto` 直接发），镜像标签里的提交人、原因、Jira 都由推镜像的人写，未经认证。审计 `ci.intake` 的 `source` 为 `discovery`（流水线为 `pipeline`）。构建信息取自镜像标签：`org.opencontainers.image.revision`（提交）、`org.opencontainers.image.source`（仓库）、`tide.io/pipeline`、`tide.io/actor`、`tide.io/reason`、`tide.io/jira`，不合格式的值丢弃
+- `Environment = { name, displayName, tier: Tier, description, upstream, promotesFrom, ci, discover? }`：`name` 规则 `^[a-z][a-z0-9-]{0,31}$`；`displayName` ≤ 32；`description` ≤ 200；`upstream` 可为空（未接入），非空时必须存在；`promotesFrom` 可为空，非空时必须是排在它前面的环境（跨站点验证来源，见候选制品 `gate`）；`ci` ∈ `off`（默认，拒绝 CI 调用）/ `notify`（只让 Kargo 立即去发现新镜像，找到后上报记为 `ready`，不建单；发布策略的 Jira、原因、封版不适用）/ `approve`（建单等人确认）/ `auto`（直接发布，该环境若配了审批规则仍走审批）；`discover` 为 CI 令牌 ID，非空即开启仓库发现：流水线通知不到 Tide 时，Tide 每分钟自己读一次该环境各服务（只限直接从 Warehouse 取镜像的 Stage）的 Freight，每个服务每轮至多把一个新镜像按收到该令牌的 CI 通知处理：开启后出现的最新一个，且不是当前在跑的、也不比它构建得早（Warehouse 重建时旧镜像会以新时间重现，这样不会回滚）；「在跑的」以本轮读到的 Stage 为准，其构建时间优先取其 Freight，读不到时才用目录里同仓库、有 digest 的在跑镜像，且仅当目录看到的就是这条 Freight 时（别的仓库的镜像如 sidecar、仓库里查不到的占位镜像都不算在跑）；构建时间仍读不到（镜像仓库不可达、限流、镜像没写构建时间）时不上报，等读到再报，日志里对每个镜像告警一次（已由流水线报过的除外）。镜像须带真实构建时间：可复现构建（构建时间固定为 1970、1980 年）的镜像防回滚不起作用。发现在单独的后台循环里跑，不耽误 CI 通知的处理；每个服务读取限时 20 秒，读取超时（含镜像标签）不建单、下轮重试，某个上游超时后本轮跳过它的其余服务；每轮约 50 秒内开始的服务做完为止，没轮到的下一轮先看。同一服务、环境、digest 已有通知（含流水线以自定义幂等键发来的）就不再建；与 `/ci/registry` 触发的读同时判断同一服务时，后来的跳过、下轮再看；开启时已有的不算；关掉或吊销令牌后再开从当时重新算起。令牌须存在且未吊销，`ci` 不能为 `off`；开启、换令牌，以及已开启时改 `ci` 或 `upstream`，需要 `ci.manage` 或 `settings.manage`；吊销令牌即停止。开启后，发布的门槛是镜像仓库的推送权限而不是 CI 令牌：能往被监视仓库推镜像就能触发发布（`auto` 直接发），镜像标签里的提交人、原因、Jira 都由推镜像的人写，未经认证。审计 `ci.intake` 的 `source` 为 `discovery`（流水线为 `pipeline`，由 `/ci/registry` 触发的为 `registry`）。镜像仓库可另配推送 webhook 指向 `/ci/registry`（认证头用同一个令牌），新镜像不用等下一轮，见该端点。构建信息取自镜像标签：`org.opencontainers.image.revision`（提交）、`org.opencontainers.image.source`（仓库）、`tide.io/pipeline`、`tide.io/actor`、`tide.io/reason`、`tide.io/jira`，不合格式的值丢弃
 - `Dimension = { key, name, label, values: { value, name }[] }`：`key` 规则 `^[a-z][a-z0-9-]{0,31}$`（不能是 `q`、`domain`），`name` ≤ 16，`label` 为合法 Kubernetes label 键且各维度不重复，最多 5 个维度、每个 50 个取值。
 - `Channel = { name, kind: "lark" | "teams" | "webhook" | "telegram", url🔒, secret🔒, chatId?, threadId?, enabled }`：`name` ≤ 32 唯一。`telegram` 不填 `url`（填了拒收），固定发往 Telegram Bot API：`secret` 为机器人 Token（必填，形如 `123456:ABC-xyz`），`chatId` 为数字（群组为负数）或 `@频道名`，`threadId` 为开了话题的群里的话题 ID（可省）；其余类型不能填 `chatId`、`threadId`。渠道改了类型时，原类型保存的 `url`、`secret` 不再沿用：提交打码值会被拒绝，须重新填写。
 - `NotifyRule = { name, enabled, noMention?, envs: string[], events: ("release.pending" | "release.approval_requested" | "release.awaiting_switch" | "release.started" | "release.succeeded" | "release.failed" | "release.rejected" | "release.cancelled")[], channels: string[] }`（`release.pending`：CI 建了一张待确认的单；`release.awaiting_switch`：蓝绿或金丝雀在等发起人决定）。构建类事件另有 `build.failed`、`build.warning`、`build.stranded`、`build.ready`；`build.ready` 是 `ci=notify` 的环境里新版本已就绪，默认没有规则订阅

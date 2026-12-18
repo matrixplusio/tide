@@ -115,10 +115,13 @@ func Register(r *gin.Engine, d Deps) {
 	g.POST("/setup/admin", a.setupAdmin)
 
 	// Machine callers. A build pipeline presents a token, never a session,
-	// and this is the only endpoint it can reach. It is registered outside
+	// and these are the only endpoints it can reach. It is registered outside
 	// a.handle on purpose: the route list behind /rbac/permissions describes
 	// what people's permissions open, and a token is not a person.
-	g.Group("", a.ciToken).POST("/ci/releases", a.ciRelease)
+	ciGroup := g.Group("", a.ciToken)
+	ciGroup.POST("/ci/releases", a.ciRelease)
+	// A registry's push event, under the same tokens; see ciRegistry.
+	ciGroup.POST("/ci/registry", a.ciRegistry)
 
 	in := g.Group("", a.requireUser)
 	h := func(method, path string, gd guard, fn gin.HandlerFunc) { a.handle(in, method, path, gd, fn) }

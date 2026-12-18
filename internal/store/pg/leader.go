@@ -69,3 +69,29 @@ func lead(ctx context.Context, db *gorm.DB, lockID int64, t *time.Ticker, name s
 		}
 	})
 }
+
+// LockClassCIService is the advisory lock class, in the two-key form, of
+// one service in one environment for discovery. PostgreSQL keeps the
+// one-key and two-key forms apart, so it cannot meet the ids above.
+const LockClassCIService = 7419005
+
+// TryLocked runs work while holding the advisory lock named by class and
+// key, and returns false without running it when another session holds
+// that lock. The lock is held on a connection of its own for the duration,
+// so the caller must bound how many it holds at once: each is one of the
+// pool's connections, and work needs others besides.
+func TryLocked(ctx context.Context, db *gorm.DB, class int32, key string, work func() error) (bool, error) {
+	ran := false
+	err := db.WithContext(ctx).Connection(func(conn *gorm.DB) error { //nolint:contextcheck // the unlock below outlives ctx on purpose
+		var ok bool
+		if err := conn.Raw(`SELECT pg_try_advisory_lock($1, hashtext($2))`, class, key).Scan(&ok).Error; err != nil || !ok {
+			return err
+		}
+		// Released whatever became of ctx, or the lock stays until the
+		// connection is closed.
+		defer conn.WithContext(context.Background()).Exec(`SELECT pg_advisory_unlock($1, hashtext($2))`, class, key) //nolint:contextcheck // see above
+		ran = true
+		return work()
+	})
+	return ran, err
+}

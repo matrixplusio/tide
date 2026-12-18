@@ -2,6 +2,7 @@ package pg_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -132,5 +133,52 @@ func TestTheLoopsUseDifferentLocks(t *testing.T) {
 	locks := map[int64]bool{pg.LockExecutor: true, pg.LockCIIntake: true, pg.LockCIDiscovery: true}
 	if len(locks) != 3 {
 		t.Fatalf("two loops share a lock, so only one of them can ever run: %v", locks)
+	}
+}
+
+// One holder per key across sessions; other keys are free; the lock is
+// gone once work returns, error or not.
+func TestTryLockedHoldsOneKeyAtATime(t *testing.T) {
+	s, _ := testdb.Setup(t)
+	ctx := context.Background()
+	held, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := pg.TryLocked(ctx, s.DB(), pg.LockClassCIService, "dev/cart", func() error {
+			close(held)
+			<-release
+			return nil
+		})
+		done <- err
+	}()
+	<-held
+	ran := false
+	if ok, err := pg.TryLocked(ctx, s.DB(), pg.LockClassCIService, "dev/cart", func() error { ran = true; return nil }); ok || ran || err != nil {
+		t.Fatalf("a held key ran: %v %v %v", ok, ran, err)
+	}
+	if ok, err := pg.TryLocked(ctx, s.DB(), pg.LockClassCIService, "dev/billing", func() error { return nil }); !ok || err != nil {
+		t.Fatalf("another key was refused: %v %v", ok, err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("boom")
+	if ok, err := pg.TryLocked(ctx, s.DB(), pg.LockClassCIService, "dev/cart", func() error { return boom }); !ok || !errors.Is(err, boom) {
+		t.Fatalf("after release: %v %v", ok, err)
+	}
+	// Asked from another pool: a lock left on a pooled connection would
+	// still let this pool in, since a session may take its own lock again.
+	other, err := store.Open(ctx, appURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if sqlDB, err := other.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	if ok, _ := pg.TryLocked(ctx, other, pg.LockClassCIService, "dev/cart", func() error { return nil }); !ok {
+		t.Fatal("the lock outlived its work")
 	}
 }

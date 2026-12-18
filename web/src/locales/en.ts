@@ -1510,7 +1510,7 @@ const en: Messages = {
     discoverOff: 'Off (only pipeline reports)',
     discoverAs: 'On, as token {{name}}',
     discoverUnknown: 'token {{id}} (revoked or not visible)',
-    discoverHint: 'For pipelines that cannot reach Tide: every minute Tide reads Kargo itself and treats each new image as a CI report, handled as the CI mode above says. Images already there when it is turned on are not new. The labels org.opencontainers.image.revision / source and tide.io/pipeline, actor, reason, jira on the image show as its build details. Revoking the token stops it',
+    discoverHint: 'For pipelines that cannot reach Tide: every minute Tide reads Kargo itself and treats each new image as a CI report, handled as the CI mode above says. Images already there when it is turned on are not new. The labels org.opencontainers.image.revision / source and tide.io/pipeline, actor, reason, jira on the image show as its build details. To skip the wait, point the registry\'s push webhook at /api/v1/ci/registry with this token as its auth header (Bearer). Revoking the token stops it',
     ci: 'Trigger from CI',
     ciOff: 'Off',
     ciApprove: 'Create, wait for confirmation',

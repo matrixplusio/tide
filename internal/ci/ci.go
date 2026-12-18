@@ -61,6 +61,10 @@ type Service struct {
 	// waiting is the build each env/service is held on, so the warning
 	// that says so is given once per build rather than every pass.
 	waiting sync.Map
+	// pushing counts registry events being handled; see Pushed.
+	pushing atomic.Int32
+	// locked counts service locks held; see ingestLocked.
+	locked atomic.Int32
 }
 
 func (s *Service) wait() time.Duration {
@@ -111,13 +115,17 @@ type Request struct {
 	// Key makes a retry the same request; empty falls back to the digest,
 	// which is what makes re-running a pipeline safe by default.
 	Key string
-	// Source is SourceDiscovery for an image Tide found itself; empty for a
-	// pipeline's report. Recorded in the audit trail to tell them apart.
+	// Source is SourceDiscovery or SourceRegistry for an image Tide found
+	// itself; empty for a pipeline's report. Recorded in the audit trail to tell them apart.
 	Source string
 }
 
-// SourceDiscovery marks an intake Tide made from freight it found itself.
-const SourceDiscovery = "discovery"
+// Where an intake came from, besides a pipeline's report: freight Tide found
+// itself, or a registry's push event.
+const (
+	SourceDiscovery = "discovery"
+	SourceRegistry  = "registry"
+)
 
 // Accept validates what can be checked at once and records the intake. It
 // deliberately does not wait for the freight: the pipeline is holding a
