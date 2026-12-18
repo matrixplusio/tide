@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { useFieldArray, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { applyServerError } from '../../../lib/forms'
-import { TIERS, tierLabel } from '../../../lib/permissions'
+import { TIERS, canAny, tierLabel } from '../../../lib/permissions'
+import { useMe } from '../../../app/session'
 import { Button, ButtonRow, EmptyState, Form, FormErrorBanner, FormField, Group, GroupHeader, Input, Note, Select, Textarea, useToast } from '../../../components/ui'
 import { useCITokens, useSaveSettings } from '../queries'
 import { environmentsSchema, type EnvironmentsValues } from '../schemas'
@@ -45,8 +46,10 @@ export function EnvironmentsForm({ initial, upstreams }: { initial: { items: Env
   const items = watch('items')
   const errors = formState.errors.items
   // Listing tokens takes ci.manage or settings.manage; without either the
-  // choice still shows what is saved, by id.
-  const tokens = useCITokens().data?.items ?? []
+  // choice still shows what is saved, by id, and nothing is asked: a refused
+  // request is an audited denial each time the page opens.
+  const me = useMe()
+  const tokens = useCITokens(canAny(me, ['ci.manage', 'settings.manage'])).data?.items ?? []
   const active = tokens.filter((tk) => !tk.revokedAt)
 
   const onSubmit = handleSubmit(async (v) => {

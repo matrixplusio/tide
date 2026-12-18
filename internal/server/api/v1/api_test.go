@@ -375,10 +375,10 @@ func TestAPIContract(t *testing.T) {
 	// a chat to post to, and no URL or chat on the other kinds.
 	expect(t, c.do("PUT", "/api/v1/settings/notify", map[string]any{"channels": []map[string]any{
 		{"name": "tg", "kind": "telegram", "secret": "123:abc/../../x", "chatId": "ops", "threadId": -1, "enabled": true},
-		{"name": "tg2", "kind": "telegram", "chatId": "-100123", "enabled": true},
+		{"name": "tg2", "kind": "telegram", "url": "https://hooks.example.com/x", "chatId": "-100123", "enabled": true},
 		{"name": "hook", "kind": "webhook", "url": "https://hooks.example.com/x", "chatId": "-100123", "enabled": true}},
 		"rules": []map[string]any{}}),
-		errcode.ValidationFailed, "channels.0.secret", "channels.0.chatId", "channels.0.threadId", "channels.1.secret", "channels.2.chatId")
+		errcode.ValidationFailed, "channels.0.secret", "channels.0.chatId", "channels.0.threadId", "channels.1.url", "channels.1.secret", "channels.2.chatId")
 	expect(t, c.do("PUT", "/api/v1/settings/notify", map[string]any{"channels": []map[string]any{{"name": "ops", "kind": "lark", "url": "https://open.larksuite.com/hook/x", "enabled": true}},
 		"rules": []map[string]any{{"name": "prod", "enabled": true, "envs": []string{"tier:production"}, "events": []string{"release.failed"}, "channels": []string{"ops"}}}}), errcode.OK)
 	expect(t, c.do("PUT", "/api/v1/settings/release", map[string]any{"confirmReadSeconds": 10, "confirmTtlMinutes": 10, "executeTimeoutMinutes": 15, "minSoakMinutes": 30, "multiVersionJump": 3,

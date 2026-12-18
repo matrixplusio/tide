@@ -25,6 +25,11 @@ import (
 // report would — same policy, same approvals, same notifications, under the
 // CI token the environment names.
 
+// discoverLimit bounds one pass. It runs in the leader loop ahead of the
+// intakes, so a slow Kargo must not hold those up; services it did not get to
+// are looked at next pass, their marks unmoved.
+const discoverLimit = 30 * time.Second
+
 // DefaultDiscoverEvery is how often freight is read. Kargo's own interval is
 // minutes, so looking every pass of the intake worker would only ask the
 // same question three times over.
@@ -116,6 +121,10 @@ func (s *Service) discover(ctx context.Context) {
 			if d == nil || d.KargoProject == "" || d.KargoStage == "" {
 				continue
 			}
+			if ctx.Err() != nil {
+				zap.L().Warn("ci discovery: the pass ran out of time", zap.Duration("limit", discoverLimit))
+				return
+			}
 			s.discoverService(ctx, r.tok, r.env.Name, d)
 		}
 	}
@@ -143,7 +152,7 @@ func (s *Service) discoverService(ctx context.Context, tok *pg.CIToken, env stri
 		}
 		return img.Labels
 	}
-	if err := s.ingest(ctx, tok, env, d.Service, cands.Items, labels); err != nil {
+	if err := s.ingest(ctx, tok, env, d.Service, cands.Items, labels, d.Freight != ""); err != nil {
 		zap.L().Warn("ci discovery: recording new builds failed", zap.String("service", d.Service), zap.String("env", env), zap.Error(err))
 	}
 }
@@ -157,9 +166,10 @@ func (s *Service) discoverService(ctx context.Context, tok *pg.CIToken, env stri
 // subscription changed — and every image it lists comes back with a fresh
 // creation time. Reporting each of them would release whichever one did not
 // fail first, which is how an older image ends up replacing the running one.
-// Hence also: nothing older than what runs, and not what runs.
+// Hence also: nothing older than what runs, and not what runs. runs says
+// the stage has freight, whether or not it is still listed.
 func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service string, cands []plan.Candidate,
-	labels func(plan.Candidate) map[string]string) error {
+	labels func(plan.Candidate) map[string]string, runs bool) error {
 	mark, seen, ok, err := s.PG.CI.DiscoveryMark(ctx, env, service)
 	if err != nil {
 		return err
@@ -171,7 +181,14 @@ func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service stri
 		// clock running ahead here would hide the first build for good.
 		return s.PG.CI.SetDiscoveryMark(ctx, env, service, newest, atNewest)
 	}
-	if c, found := pick(cands, mark, seen); found {
+	switch c, res := pick(cands, mark, seen, runs); res {
+	case pickUnsure:
+		// Left where it was, so the build is reported once its age can be
+		// told; an image without a build time waits here for good, and says so.
+		zap.L().Warn("ci discovery: a new build is waiting until its build time and the running one's can be read",
+			zap.String("service", service), zap.String("env", env), zap.String("digest", c.Digest))
+		return nil
+	case pickNew:
 		if err := s.report(ctx, tok, env, service, c, labels); err != nil {
 			// Left where it was, so the next pass tries again.
 			return err
@@ -221,10 +238,10 @@ func latest(cands []plan.Candidate) (newest time.Time, digests []string) {
 		if c.CreatedAt == nil || c.Digest == "" {
 			continue
 		}
-		switch {
-		case c.CreatedAt.After(newest):
-			newest, digests = *c.CreatedAt, []string{c.Digest}
-		case c.CreatedAt.Equal(newest):
+		switch at := second(c.CreatedAt); {
+		case at.After(newest):
+			newest, digests = at, []string{c.Digest}
+		case at.Equal(newest):
 			digests = append(digests, c.Digest)
 		}
 	}
@@ -234,7 +251,13 @@ func latest(cands []plan.Candidate) (newest time.Time, digests []string) {
 // pick is the one freight worth reporting: the newest made after the mark
 // (or in the mark's second and not seen then) that can be released, is not
 // what runs, and was not built before what runs.
-func pick(cands []plan.Candidate, mark time.Time, seen []string) (plan.Candidate, bool) {
+//
+// Whether it was built before needs both build times, and the registry does
+// not always give them (unreachable, rate limited, an image without one).
+// Without them it is pickUnsure: reporting anyway is how a recreated
+// warehouse would roll a service back.
+func pick(cands []plan.Candidate, mark time.Time, seen []string, runs bool) (plan.Candidate, pickResult) {
+	mark = mark.Truncate(time.Second)
 	var current *plan.Candidate
 	for i := range cands {
 		if cands[i].Current {
@@ -244,10 +267,10 @@ func pick(cands []plan.Candidate, mark time.Time, seen []string) (plan.Candidate
 	var best *plan.Candidate
 	for i := range cands {
 		c := &cands[i]
-		if c.CreatedAt == nil || c.Digest == "" || c.Stale != "" || c.CreatedAt.Before(mark) {
+		if c.CreatedAt == nil || c.Digest == "" || c.Stale != "" || second(c.CreatedAt).Before(mark) {
 			continue
 		}
-		if c.CreatedAt.Equal(mark) && slices.Contains(seen, c.Digest) {
+		if second(c.CreatedAt).Equal(mark) && slices.Contains(seen, c.Digest) {
 			continue
 		}
 		if best == nil || c.CreatedAt.After(*best.CreatedAt) {
@@ -255,13 +278,32 @@ func pick(cands []plan.Candidate, mark time.Time, seen []string) (plan.Candidate
 		}
 	}
 	if best == nil || best.Current || current != nil && best.Digest == current.Digest {
-		return plan.Candidate{}, false
+		return plan.Candidate{}, pickNone
 	}
-	if current != nil && current.BuiltAt != nil && best.BuiltAt != nil && best.BuiltAt.Before(*current.BuiltAt) {
-		return plan.Candidate{}, false
+	if !runs {
+		return *best, pickNew
 	}
-	return *best, true
+	if current == nil || current.BuiltAt == nil || best.BuiltAt == nil {
+		return *best, pickUnsure
+	}
+	if best.BuiltAt.Before(*current.BuiltAt) {
+		return plan.Candidate{}, pickNone
+	}
+	return *best, pickNew
 }
+
+type pickResult int
+
+const (
+	pickNone   pickResult = iota // nothing new to report
+	pickNew                      // report it
+	pickUnsure                   // new, but its age against what runs is unknown
+)
+
+// second is a freight's creation time as Kargo stamps it, whole seconds.
+// The mark comes back from PostgreSQL with microseconds at most; comparing
+// anything finer would make freight seen at the mark look new.
+func second(t *time.Time) time.Time { return t.Truncate(time.Second) }
 
 func imageRef(c plan.Candidate) string {
 	if c.Tag == "" {

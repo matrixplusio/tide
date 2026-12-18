@@ -796,6 +796,9 @@ func validateChannel(prefix string, ch settings.Channel, add func(*validate.Fiel
 		if ch.ThreadID < 0 {
 			add(validate.FieldKey(f("threadId"), "s.tgThreadFormat"))
 		}
+		if ch.URL != "" {
+			add(validate.FieldKey(f("url"), "s.urlNotTg"))
+		}
 		return
 	}
 	if ch.URL != settings.Masked {

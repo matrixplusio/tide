@@ -53,10 +53,11 @@ export function useTestChannel() {
 
 const CI_TOKENS_KEY = ['ci-tokens'] as const
 
-export function useCITokens() {
+export function useCITokens(enabled = true) {
   return useQuery({
     queryKey: CI_TOKENS_KEY,
     queryFn: ({ signal }) => apiFetch<{ items: CIToken[] | null }>('/api/v1/ci/tokens', { signal }),
+    enabled,
   })
 }
 

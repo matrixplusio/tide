@@ -136,6 +136,7 @@ var enSettings = map[Key]string{ //nolint:gosec // G101: message templates, not 
 	"s.tgChatFormat":         "A chat ID is a number (negative for groups) or @channelname",
 	"s.tgThreadFormat":       "A topic ID is a positive number; leave it empty for no topic",
 	"s.chatTgOnly":           "Only a Telegram channel takes a chat ID and topic ID",
+	"s.urlNotTg":             "A Telegram channel takes no URL",
 	"s.telegramIdFormat":     "A Telegram ID is the numeric user ID (not an @username)",
 	"s.channelMissing":       "No such channel: %s",
 	"s.channelsRequired":     "Pick at least one channel",

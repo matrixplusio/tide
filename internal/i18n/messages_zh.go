@@ -141,6 +141,7 @@ var zhCNSettings = map[Key]string{ //nolint:gosec // G101: message templates, no
 	"s.tgChatFormat":         "群 ID 应为数字（群组以 - 开头）或 @频道名",
 	"s.tgThreadFormat":       "话题 ID 应为正整数，不用话题就留空",
 	"s.chatTgOnly":           "只有 Telegram 渠道填写群 ID 和话题 ID",
+	"s.urlNotTg":             "Telegram 渠道不填 URL",
 	"s.telegramIdFormat":     "Telegram ID 应为纯数字的用户 ID（不是 @用户名）",
 	"s.channelMissing":       "渠道 %s 不存在",
 	"s.channelsRequired":     "至少选择一个渠道",

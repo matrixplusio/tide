@@ -301,7 +301,9 @@ func (s *Service) Run(ctx context.Context) {
 		// in somebody's request. Before the pass, so a build found now is
 		// released in it.
 		if s.Hub != nil && s.discoverDue(time.Now()) {
-			s.discover(ctx)
+			dctx, cancel := context.WithTimeout(ctx, discoverLimit)
+			s.discover(dctx)
+			cancel()
 		}
 		s.Process(ctx)
 	})
