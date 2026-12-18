@@ -5,6 +5,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 
 	"tide/internal/i18n"
 	"tide/internal/settings"
@@ -18,9 +19,19 @@ import (
 
 const telegramAPI = "https://api.telegram.org"
 
-// telegramLimit is under the 4096 characters Telegram counts after parsing
-// the markup. Counting the markup too, as this does, errs on the safe side.
+// telegramLimit is under the 4096 characters Telegram allows after parsing
+// the markup. Telegram counts UTF-16 code units, so an emoji is two; and
+// counting the markup too, as this does, errs on the safe side.
 const telegramLimit = 4000
+
+// utf16Len counts as Telegram does.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
 
 // One mark per card colour: a message has no coloured header, and the
 // mark is what a phone shows in the chat list before it is opened.
@@ -149,7 +160,7 @@ func telegramText(msg Message) (text, link, button string) {
 			parts = append(parts, "<i>"+h(t("n.teamsTruncated", dropped))+"</i>")
 		}
 		text = strings.Join(parts, "\n")
-		if len([]rune(text)) <= telegramLimit || len(body) == 0 {
+		if utf16Len(text) <= telegramLimit || len(body) == 0 {
 			return text, link, button
 		}
 		body = body[:len(body)-1]

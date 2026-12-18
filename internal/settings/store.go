@@ -928,6 +928,13 @@ func matchElem(n reflect.Value, prev reflect.Value) (reflect.Value, bool) {
 		if nf := n.FieldByName("Name"); nf.IsValid() {
 			for j := 0; j < prev.Len(); j++ {
 				if prev.Index(j).FieldByName("Name").String() == nf.String() {
+					// Same name, other kind (a notification channel turned
+					// from Lark into Telegram): what it stored was the other
+					// kind's credential and is not this one's to keep.
+					if kf := n.FieldByName("Kind"); kf.IsValid() && kf.Kind() == reflect.String &&
+						prev.Index(j).FieldByName("Kind").String() != kf.String() {
+						return reflect.Value{}, false
+					}
 					return prev.Index(j), true
 				}
 			}

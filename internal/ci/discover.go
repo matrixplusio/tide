@@ -2,6 +2,7 @@ package ci
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -65,25 +66,40 @@ func (s *Service) discover(ctx context.Context) {
 		zap.L().Warn("ci discovery: reading environments failed", zap.Error(err))
 		return
 	}
-	var on []settings.Environment
-	for _, e := range envs.Items {
-		if e.Discover != "" && e.CIMode() != settings.CIOff {
-			on = append(on, e)
-		}
-	}
-	names := make([]string, 0, len(on))
-	for _, e := range on {
-		names = append(names, e.Name)
-	}
-	if err := s.PG.CI.ForgetDiscovery(ctx, names); err != nil {
-		zap.L().Warn("ci discovery: dropping marks failed", zap.Error(err))
-	}
-	if len(on) == 0 {
-		return
-	}
 	tokens, err := s.PG.CI.ListTokens(ctx)
 	if err != nil {
 		zap.L().Warn("ci discovery: listing tokens failed", zap.Error(err))
+		return
+	}
+	// An environment whose token is revoked or gone counts as off, marks
+	// and all: revoking is how discovery is stopped in a hurry, and pointing
+	// it at a new token afterwards must start from that moment, not release
+	// everything built in between.
+	type running struct {
+		env settings.Environment
+		tok *pg.CIToken
+	}
+	var on []running
+	for _, e := range envs.Items {
+		if e.Discover == "" || e.CIMode() == settings.CIOff {
+			continue
+		}
+		i := slices.IndexFunc(tokens, func(t pg.CIToken) bool { return t.ID == e.Discover && t.RevokedAt == nil })
+		if i < 0 {
+			zap.L().Warn("ci discovery: the environment's token is revoked or gone", zap.String("env", e.Name))
+			continue
+		}
+		on = append(on, running{e, &tokens[i]})
+	}
+	names := make([]string, 0, len(on))
+	for _, r := range on {
+		names = append(names, r.env.Name)
+	}
+	if err := s.PG.CI.ForgetDiscovery(ctx, names); err != nil {
+		zap.L().Warn("ci discovery: dropping marks failed", zap.Error(err))
+		return
+	}
+	if len(on) == 0 {
 		return
 	}
 	snap, err := s.Hub.Snapshot(ctx, false)
@@ -94,20 +110,13 @@ func (s *Service) discover(ctx context.Context) {
 	// One memo for the pass: services of one Kargo project share its
 	// freight and stage lists.
 	ctx = plan.WithMemo(ctx, plan.NewMemo())
-	for _, e := range on {
-		i := slices.IndexFunc(tokens, func(t pg.CIToken) bool { return t.ID == e.Discover && t.RevokedAt == nil })
-		if i < 0 {
-			// Revoked after the setting was saved: that is how discovery is
-			// stopped in a hurry, so stop.
-			zap.L().Warn("ci discovery: the environment's token is revoked or gone", zap.String("env", e.Name))
-			continue
-		}
+	for _, r := range on {
 		for _, svc := range snap.Services {
-			d := svc.Envs[e.Name]
+			d := svc.Envs[r.env.Name]
 			if d == nil || d.KargoProject == "" || d.KargoStage == "" {
 				continue
 			}
-			s.discoverService(ctx, &tokens[i], e.Name, d)
+			s.discoverService(ctx, r.tok, r.env.Name, d)
 		}
 	}
 }
@@ -139,61 +148,119 @@ func (s *Service) discoverService(ctx context.Context, tok *pg.CIToken, env stri
 	}
 }
 
-// ingest turns the freight that is new since the service's mark into
-// intakes and moves the mark. The first look only sets the mark: what is
-// already there was not just built.
+// ingest turns what is new in a service's freight since its mark into at
+// most one intake, and moves the mark. The first look only sets the mark:
+// what is already there was not just built.
+//
+// One intake a pass, for the newest new freight only. Freight can appear in
+// bulk that is not new at all — a Kargo project or warehouse recreated, a
+// subscription changed — and every image it lists comes back with a fresh
+// creation time. Reporting each of them would release whichever one did not
+// fail first, which is how an older image ends up replacing the running one.
+// Hence also: nothing older than what runs, and not what runs.
 func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service string, cands []plan.Candidate,
 	labels func(plan.Candidate) map[string]string) error {
-	mark, seen, err := s.PG.CI.DiscoveryMark(ctx, env, service)
+	mark, seen, ok, err := s.PG.CI.DiscoveryMark(ctx, env, service)
 	if err != nil {
 		return err
 	}
-	news, newest := fresh(cands, mark)
-	if !seen {
-		if newest.IsZero() {
-			newest = time.Now()
-		}
-		return s.PG.CI.SetDiscoveryMark(ctx, env, service, newest)
+	newest, atNewest := latest(cands)
+	if !ok {
+		// Zero when there is no freight yet: every freight after that is new.
+		// Not Tide's clock — freight is stamped by Kargo's cluster, and a
+		// clock running ahead here would hide the first build for good.
+		return s.PG.CI.SetDiscoveryMark(ctx, env, service, newest, atNewest)
 	}
-	for _, c := range news {
-		// The mark is inclusive (freight made in the same second as the last
-		// one seen is not lost), so an image can come round again; and a
-		// pipeline may have reported it after all. Either way it is not new.
-		if _, err := s.PG.CI.IntakeByKey(ctx, pg.ScopedKey(service, env, c.Digest)); err == nil {
-			continue
+	if c, found := pick(cands, mark, seen); found {
+		if err := s.report(ctx, tok, env, service, c, labels); err != nil {
+			// Left where it was, so the next pass tries again.
+			return err
 		}
-		req := fromLabels(labels(c))
-		req.Service, req.Env, req.Digest, req.Image = service, env, c.Digest, imageRef(c)
-		if _, _, err := s.Accept(ctx, tok, req); err != nil {
-			zap.L().Warn("ci discovery: the new build was refused", zap.String("service", service), zap.String("env", env),
-				zap.String("digest", c.Digest), zap.Error(err))
-			continue
-		}
-		zap.L().Info("ci discovery: new build", zap.String("service", service), zap.String("env", env), zap.String("digest", c.Digest))
 	}
 	if newest.IsZero() {
 		return nil
 	}
-	return s.PG.CI.SetDiscoveryMark(ctx, env, service, newest)
+	return s.PG.CI.SetDiscoveryMark(ctx, env, service, newest, atNewest)
 }
 
-// fresh picks the freight made at or after mark that could be released, and
-// the newest creation time among all of it.
-func fresh(cands []plan.Candidate, mark time.Time) (news []plan.Candidate, newest time.Time) {
+// report takes one new image in as a pipeline's report of it would be.
+// Refusals are recorded and announced by Accept and are an answer; any other
+// error is not, and is returned so the mark does not move past the image.
+func (s *Service) report(ctx context.Context, tok *pg.CIToken, env, service string, c plan.Candidate,
+	labels func(plan.Candidate) map[string]string) error {
+	// A pipeline may have reported this image after all, under a key of its
+	// own choosing; or it came round again. Either way it is not new.
+	known, err := s.PG.CI.KnownDigest(ctx, service, env, c.Digest)
+	if err != nil || known {
+		return err
+	}
+	req := fromLabels(labels(c))
+	req.Service, req.Env, req.Digest, req.Image, req.Source = service, env, c.Digest, imageRef(c), SourceDiscovery
+	if _, _, err := s.Accept(ctx, tok, req); err != nil {
+		if refused(err) {
+			zap.L().Warn("ci discovery: the new build was refused", zap.String("service", service), zap.String("env", env),
+				zap.String("digest", c.Digest), zap.Error(err))
+			return nil
+		}
+		return err
+	}
+	zap.L().Info("ci discovery: new build", zap.String("service", service), zap.String("env", env), zap.String("digest", c.Digest))
+	return nil
+}
+
+// refused is Accept turning a report away, which it has already recorded.
+func refused(err error) bool {
+	return errors.Is(err, ErrEnvUnknown) || errors.Is(err, ErrCIDisabled) || errors.Is(err, ErrNotDeployed) || errors.Is(err, ErrNotDirect)
+}
+
+// latest is the newest creation time among the freight, and the digests
+// created then. Stale freight counts: it is freight Kargo holds, and leaving
+// it out would bring it back as new on the next look.
+func latest(cands []plan.Candidate) (newest time.Time, digests []string) {
 	for _, c := range cands {
 		if c.CreatedAt == nil || c.Digest == "" {
 			continue
 		}
-		if c.CreatedAt.After(newest) {
-			newest = *c.CreatedAt
-		}
-		// Stale freight sits under a repository the warehouse dropped; it
-		// cannot be promoted, so it is no build to report.
-		if c.Stale == "" && !c.CreatedAt.Before(mark) {
-			news = append(news, c)
+		switch {
+		case c.CreatedAt.After(newest):
+			newest, digests = *c.CreatedAt, []string{c.Digest}
+		case c.CreatedAt.Equal(newest):
+			digests = append(digests, c.Digest)
 		}
 	}
-	return news, newest
+	return newest, digests
+}
+
+// pick is the one freight worth reporting: the newest made after the mark
+// (or in the mark's second and not seen then) that can be released, is not
+// what runs, and was not built before what runs.
+func pick(cands []plan.Candidate, mark time.Time, seen []string) (plan.Candidate, bool) {
+	var current *plan.Candidate
+	for i := range cands {
+		if cands[i].Current {
+			current = &cands[i]
+		}
+	}
+	var best *plan.Candidate
+	for i := range cands {
+		c := &cands[i]
+		if c.CreatedAt == nil || c.Digest == "" || c.Stale != "" || c.CreatedAt.Before(mark) {
+			continue
+		}
+		if c.CreatedAt.Equal(mark) && slices.Contains(seen, c.Digest) {
+			continue
+		}
+		if best == nil || c.CreatedAt.After(*best.CreatedAt) {
+			best = c
+		}
+	}
+	if best == nil || best.Current || current != nil && best.Digest == current.Digest {
+		return plan.Candidate{}, false
+	}
+	if current != nil && current.BuiltAt != nil && best.BuiltAt != nil && best.BuiltAt.Before(*current.BuiltAt) {
+		return plan.Candidate{}, false
+	}
+	return *best, true
 }
 
 func imageRef(c plan.Candidate) string {
@@ -229,7 +296,7 @@ func fromLabels(l map[string]string) Request {
 			return c
 		}, v), 2000)
 	}
-	if v := strings.TrimSpace(l[LabelJira]); v != "" && release.ValidJira(v) {
+	if v := strings.ToUpper(strings.TrimSpace(l[LabelJira])); v != "" && release.ValidJira(v) {
 		r.JiraTicket = v
 	}
 	return r

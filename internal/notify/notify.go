@@ -451,12 +451,13 @@ func (n *Notifier) send(ctx context.Context, ch settings.Channel, msg Message) e
 
 // redactURL keeps scheme and host: webhook paths carry the credential.
 func redactURL(u string) string {
-	scheme, rest, ok := strings.Cut(u, "://")
-	if !ok {
+	// Parsed, not cut at "/": credentials also travel as user:password@ in
+	// front of the host and in a query with no path before it.
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme == "" || p.Host == "" {
 		return "webhook"
 	}
-	host, _, _ := strings.Cut(rest, "/")
-	return scheme + "://" + host + "/…"
+	return p.Scheme + "://" + p.Host + "/…"
 }
 
 // larkAts renders mentions the way a Lark card's markdown takes them. The

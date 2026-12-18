@@ -1,6 +1,7 @@
 package ci
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -102,7 +103,13 @@ type Request struct {
 	// Key makes a retry the same request; empty falls back to the digest,
 	// which is what makes re-running a pipeline safe by default.
 	Key string
+	// Source is SourceDiscovery for an image Tide found itself; empty for a
+	// pipeline's report. Recorded in the audit trail to tell them apart.
+	Source string
 }
+
+// SourceDiscovery marks an intake Tide made from freight it found itself.
+const SourceDiscovery = "discovery"
 
 // Accept validates what can be checked at once and records the intake. It
 // deliberately does not wait for the freight: the pipeline is holding a
@@ -169,7 +176,7 @@ func (s *Service) Accept(ctx context.Context, token *pg.CIToken, req Request) (*
 	if accepted {
 		_ = s.PG.Audit.Write(ctx, Actor(token), "ci.intake", req.Service, req.JiraTicket, map[string]any{
 			"env": req.Env, "image": req.Image, "digest": req.Digest, "commit": req.Commit,
-			"pipeline": req.Pipeline, "ciActor": req.Actor, "key": key,
+			"pipeline": req.Pipeline, "ciActor": req.Actor, "key": key, "source": cmp.Or(req.Source, "pipeline"),
 		})
 		if req.Warning != "" {
 			s.announce(ctx, req, notify.EventBuildWarning, req.Warning)

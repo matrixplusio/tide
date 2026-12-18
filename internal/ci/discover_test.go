@@ -22,18 +22,46 @@ func cand(digest string, at time.Time) plan.Candidate {
 	return plan.Candidate{Freight: digest[7:15], Image: "registry.example.com/acme/cart", Tag: "v1", Digest: digest, CreatedAt: &at}
 }
 
-// What was there before the mark is not a new build; what came at or after
-// it is, unless it cannot be released at all.
-func TestFreshTakesWhatCameAfterTheMark(t *testing.T) {
+// The newest freight made after the mark, or in the mark's second and not
+// seen then, is the one to report; stale freight and what runs are not.
+func TestPickTakesTheNewestUnseenBuild(t *testing.T) {
 	mark := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	stale := cand(digestC, mark.Add(time.Hour))
 	stale.Stale = "registry.example.com/acme/old"
-	news, newest := fresh([]plan.Candidate{cand(digestA, mark.Add(-time.Minute)), cand(digestB, mark), stale}, mark)
-	if len(news) != 1 || news[0].Digest != digestB {
-		t.Errorf("news %+v, want only the one made at the mark", news)
+	got, ok := pick([]plan.Candidate{cand(digestA, mark.Add(-time.Minute)), cand(digestB, mark), stale}, mark, nil)
+	if !ok || got.Digest != digestB {
+		t.Errorf("got %+v %v, want the one made at the mark", got, ok)
 	}
-	if !newest.Equal(mark.Add(time.Hour)) {
-		t.Errorf("newest %v", newest)
+	if _, ok := pick([]plan.Candidate{cand(digestB, mark)}, mark, []string{digestB}); ok {
+		t.Error("freight seen at the mark came back as new")
+	}
+	running := cand(digestB, mark.Add(time.Minute))
+	running.Current = true
+	if _, ok := pick([]plan.Candidate{running}, mark, nil); ok {
+		t.Error("what runs was reported as a new build")
+	}
+}
+
+// A warehouse recreated brings old images back with fresh creation times.
+// The newest of them is what runs; the next one is older, and reporting it
+// would roll the service back.
+func TestPickDoesNotRollBack(t *testing.T) {
+	mark := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	old, now := mark.Add(-48*time.Hour), mark.Add(-time.Hour)
+	running := cand(digestB, mark.Add(2*time.Second))
+	running.Current, running.BuiltAt = true, &now
+	older := cand(digestA, mark.Add(time.Second))
+	older.BuiltAt = &old
+	if got, ok := pick([]plan.Candidate{running, older}, mark, nil); ok {
+		t.Errorf("reported %s, which is what runs or older than it", got.Digest)
+	}
+	// The newest is not what runs, but was built before it.
+	running.CreatedAt = &mark
+	running.Current = true
+	newer := mark.Add(time.Minute)
+	older.CreatedAt = &newer
+	if _, ok := pick([]plan.Candidate{running, older}, mark.Add(time.Second), nil); ok {
+		t.Error("an image built before the running one was reported")
 	}
 }
 
@@ -87,6 +115,13 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestA)); err == nil {
 		t.Fatal("an image that was already there became an intake")
 	}
+	// Nor on the next look, with nothing new beside it.
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestA)); err == nil {
+		t.Fatal("the image that was there when discovery started became an intake on the next look")
+	}
 
 	later := []plan.Candidate{cand(digestA, t0), cand(digestB, t0.Add(time.Minute))}
 	if err := x.ingest(ctx, tok, "dev", "cart", later, labels); err != nil {
@@ -95,6 +130,10 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	in, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB))
 	if err != nil {
 		t.Fatalf("the new build is not an intake: %v", err)
+	}
+	// The image that was newest when discovery started is still not new.
+	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestA)); err == nil {
+		t.Fatal("the image that was there when discovery started became an intake on the next look")
 	}
 	if in.Status != pg.IntakeWaiting || in.Actor != "alice" || in.TokenID != tok.ID || in.Image != "registry.example.com/acme/cart:v1" {
 		t.Errorf("intake %+v", in)
@@ -113,7 +152,7 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	if err := x.PG.CI.ForgetDiscovery(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := x.PG.CI.DiscoveryMark(ctx, "dev", "cart"); ok {
+	if _, _, ok, _ := x.PG.CI.DiscoveryMark(ctx, "dev", "cart"); ok {
 		t.Error("the mark survived discovery being turned off")
 	}
 	if err := x.ingest(ctx, tok, "dev", "cart", append(later, cand(digestC, t0.Add(2*time.Minute))), labels); err != nil {
@@ -121,5 +160,56 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestC)); err == nil {
 		t.Error("an image built while discovery was off became an intake")
+	}
+}
+
+// A pipeline that did reach Tide, under a key of its own and with the digest
+// written its own way, has reported the image: discovery does not report it
+// again.
+func TestIngestDoesNotRepeatAPipelinesReport(t *testing.T) {
+	x, tok := service(t)
+	x.Hub = &catalog.Hub{Settings: x.Settings}
+	ctx := context.Background()
+	if err := x.Settings.Save(ctx, x.PG, audit.System, "environments", &settings.Environments{Items: []settings.Environment{
+		{Name: "dev", Tier: "development", CI: settings.CIApprove, Discover: tok.ID},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-time.Hour)
+	none := func(plan.Candidate) map[string]string { return nil }
+	if err := x.ingest(ctx, tok, "dev", "cart", nil, none); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := x.Accept(ctx, tok, Request{Service: "cart", Env: "dev", Digest: digestB, Key: "pipeline-42"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestB, t0)}, none); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err == nil {
+		t.Error("the image the pipeline reported was reported again")
+	}
+}
+
+// Revoking the token stops discovery and forgets where it got to, so a new
+// token starts from that moment instead of releasing what came in between.
+func TestARevokedTokenStopsDiscoveryAndForgetsTheMark(t *testing.T) {
+	x, tok := service(t)
+	x.Hub = &catalog.Hub{Settings: x.Settings}
+	ctx := context.Background()
+	if err := x.Settings.Save(ctx, x.PG, audit.System, "environments", &settings.Environments{Items: []settings.Environment{
+		{Name: "dev", Tier: "development", CI: settings.CIApprove, Discover: tok.ID},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.PG.CI.SetDiscoveryMark(ctx, "dev", "cart", time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.PG.CI.RevokeToken(ctx, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	x.discover(ctx)
+	if _, _, ok, _ := x.PG.CI.DiscoveryMark(ctx, "dev", "cart"); ok {
+		t.Error("the mark survived the token being revoked")
 	}
 }

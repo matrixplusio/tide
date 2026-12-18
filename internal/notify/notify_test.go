@@ -86,8 +86,15 @@ func TestLarkPayloadSigned(t *testing.T) {
 }
 
 func TestRedactURL(t *testing.T) {
-	if got := redactURL("https://open.larksuite.com/open-apis/bot/v2/hook/abc-token"); got != "https://open.larksuite.com/…" {
-		t.Fatalf("got %s", got)
+	for in, want := range map[string]string{
+		"https://open.larksuite.com/open-apis/bot/v2/hook/abc-token": "https://open.larksuite.com/…",
+		"https://bot:s3cr3t@hooks.example.com/x":                     "https://hooks.example.com/…",
+		"https://hooks.example.com?token=s3cr3t":                     "https://hooks.example.com/…",
+		"not a url":                                                  "webhook",
+	} {
+		if got := redactURL(in); got != want {
+			t.Errorf("%s: got %s, want %s", in, got, want)
+		}
 	}
 }
 

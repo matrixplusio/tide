@@ -416,6 +416,18 @@ func TestAPIContract(t *testing.T) {
 	if v := string(settingsView["notify"]); strings.Contains(v, tgBot) || !strings.Contains(v, `"secret":"••••••"`) || !strings.Contains(v, `"chatId":"-100123"`) {
 		t.Fatalf("the bot token is shown, or the chat is not: %s", v)
 	}
+	// A stored value belongs to the kind it was saved for. Kept by mask under
+	// another kind it would sign Lark messages with a bot token; left empty,
+	// it must not come back either.
+	expect(t, c.do("PUT", "/api/v1/settings/notify", map[string]any{"channels": []map[string]any{
+		{"name": "tg", "kind": "lark", "url": "https://open.larksuite.com/hook/x", "secret": "••••••", "enabled": true}}, "rules": []map[string]any{}}),
+		errcode.ValidationFailed, "channels.0.secret")
+	expect(t, c.do("PUT", "/api/v1/settings/notify", map[string]any{"channels": []map[string]any{
+		{"name": "tg", "kind": "webhook", "url": "https://hooks.example.com/x", "secret": "", "enabled": true}}, "rules": []map[string]any{}}), errcode.OK)
+	json.Unmarshal(c.do("GET", "/api/v1/settings", nil).Data, &settingsView)
+	if v := string(settingsView["notify"]); strings.Contains(v, `"secret":"••••••"`) {
+		t.Fatalf("the bot token stayed on the channel after its kind changed: %s", v)
+	}
 	expect(t, c.do("PUT", "/api/v1/settings/upstreams", map[string]any{"items": []map[string]any{{"name": "onprem", "kargoUrl": "kargo", "argocdUrl": "https://a"}}}),
 		errcode.ValidationFailed, "items.0.kargoUrl", "items.0.kargoToken", "items.0.argocdToken")
 	expect(t, c.do("PUT", "/api/v1/settings/bogus", map[string]string{}), errcode.UnknownSettingsSection)

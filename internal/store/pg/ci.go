@@ -417,23 +417,55 @@ func commitsJSON(list []CICommit) []byte {
 }
 
 // DiscoveryMark is how far discovery has read a service's freight in an
-// environment; ok is false the first time the service is looked at.
-func (r *CI) DiscoveryMark(ctx context.Context, env, service string) (since time.Time, ok bool, err error) {
-	var marks []time.Time
-	err = r.db.WithContext(ctx).Raw(`SELECT since FROM ci_discovery_marks WHERE env = $1 AND service = $2`, env, service).Scan(&marks).Error
-	if err != nil || len(marks) == 0 {
-		return time.Time{}, false, err
+// environment: the creation time of the newest freight seen, and the
+// digests seen with that time. ok is false the first time the service is
+// looked at.
+func (r *CI) DiscoveryMark(ctx context.Context, env, service string) (since time.Time, seen []string, ok bool, err error) {
+	var rows []struct {
+		Since time.Time
+		Seen  []byte
 	}
-	return marks[0], true, nil
+	err = r.db.WithContext(ctx).Raw(`SELECT since, seen FROM ci_discovery_marks WHERE env = $1 AND service = $2`, env, service).Scan(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return time.Time{}, nil, false, err
+	}
+	if err := json.Unmarshal(rows[0].Seen, &seen); err != nil {
+		return time.Time{}, nil, false, err
+	}
+	return rows[0].Since, seen, true, nil
 }
 
 // SetDiscoveryMark moves the mark forward, never back: two passes that
-// overlap cannot rewind it.
-func (r *CI) SetDiscoveryMark(ctx context.Context, env, service string, since time.Time) error {
+// overlap cannot rewind it. Moving to a later time replaces the digests
+// seen; staying at the same time adds to them.
+func (r *CI) SetDiscoveryMark(ctx context.Context, env, service string, since time.Time, seen []string) error {
+	if seen == nil {
+		seen = []string{}
+	}
+	b, err := json.Marshal(seen)
+	if err != nil {
+		return err
+	}
 	return r.db.WithContext(ctx).Exec(`
-		INSERT INTO ci_discovery_marks (env, service, since) VALUES ($1, $2, $3)
-		ON CONFLICT (env, service) DO UPDATE SET since = GREATEST(ci_discovery_marks.since, EXCLUDED.since)`,
-		env, service, since).Error
+		INSERT INTO ci_discovery_marks AS m (env, service, since, seen) VALUES ($1, $2, $3, $4::jsonb)
+		ON CONFLICT (env, service) DO UPDATE SET
+			seen = CASE
+				WHEN EXCLUDED.since > m.since THEN EXCLUDED.seen
+				WHEN EXCLUDED.since = m.since THEN (SELECT COALESCE(jsonb_agg(DISTINCT v), '[]') FROM jsonb_array_elements_text(m.seen || EXCLUDED.seen) v)
+				ELSE m.seen END,
+			since = GREATEST(m.since, EXCLUDED.since)`,
+		env, service, since, string(b)).Error
+}
+
+// KnownDigest reports whether this image already has an intake for the
+// service in the environment, whatever its key: a pipeline chooses its own
+// key, so the key says nothing about the image. A refused report or a failed
+// build does not count; neither took the image in.
+func (r *CI) KnownDigest(ctx context.Context, service, env, digest string) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM ci_intake WHERE service = $1 AND env = $2 AND lower(digest) = lower($3)
+		AND status NOT IN ('rejected', 'build_failed')`, service, env, digest).Scan(&n).Error
+	return n > 0, err
 }
 
 // ForgetDiscovery drops the marks of every environment not in keep. Turning

@@ -49,4 +49,12 @@ describe('NotifyForm', () => {
     expect(screen.getByLabelText(/群 ID/)).toBeTruthy()
     expect(screen.getByLabelText(/话题 ID/)).toBeTruthy()
   })
+
+  // What was stored belongs to the old kind: switching asks for it again
+  // instead of showing the mask that would bring it back.
+  it('asks again for a stored secret when the kind changes', async () => {
+    show({ channels: [{ name: 'ops', kind: 'lark', url: '••••••', secret: '••••••', enabled: true }], rules: [] })
+    await userEvent.selectOptions(screen.getByLabelText(/类型/), 'telegram')
+    expect((screen.getByLabelText(/机器人 Token/) as HTMLInputElement).value).toBe('')
+  })
 })

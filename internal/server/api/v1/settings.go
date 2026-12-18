@@ -277,15 +277,16 @@ func (a *API) testNotify(c *gin.Context) {
 	ctx := c.Request.Context()
 	ch := &req.Channel
 	trim(&ch.Name, &ch.URL, &ch.Secret, &ch.ChatID)
+	var errs []*validate.FieldError
 	if prev, err := a.Settings.Notify(ctx); err == nil {
+		keptAcrossKinds("channel", *ch, prev.Channels, func(e *validate.FieldError) { errs = append(errs, e) })
 		for _, p := range prev.Channels {
-			if p.Name == ch.Name {
+			if p.Name == ch.Name && p.Kind == ch.Kind {
 				keepMasked(&ch.URL, p.URL)
 				keepMasked(&ch.Secret, p.Secret)
 			}
 		}
 	}
-	var errs []*validate.FieldError
 	validateChannel("channel", *ch, func(e *validate.FieldError) {
 		if e != nil {
 			errs = append(errs, e)
@@ -404,6 +405,13 @@ func (a *API) validateSection(ctx context.Context, v any) error {
 			return err
 		}
 		validateNotify(s, envs, add)
+		prev, err := a.Settings.Notify(ctx)
+		if err != nil && !errors.Is(err, settings.ErrNotConfigured) {
+			return err
+		}
+		for i, ch := range s.Channels {
+			keptAcrossKinds("channels."+strconv.Itoa(i), ch, prev.Channels, add)
+		}
 	case *settings.Catalog:
 		validateCatalog(s, add)
 	case *settings.Security:
@@ -695,15 +703,18 @@ func validateEnvironments(s *settings.Environments, ups settings.Upstreams, add 
 	}
 }
 
-// discoveryTaken reports whether next points any environment at a CI token
-// it was not already pointed at: turning discovery on, or switching tokens.
+// discoveryTaken reports whether next changes what a CI token releases on
+// its own: pointing an environment at a token it was not pointed at, or,
+// where discovery is on, changing what happens to what it finds (the CI
+// mode) or where it looks (the upstream).
 func discoveryTaken(prev, next settings.Environments) bool {
 	for _, e := range next.Items {
 		d := strings.TrimSpace(e.Discover)
 		if d == "" {
 			continue
 		}
-		if p, ok := prev.Named(strings.TrimSpace(e.Name)); !ok || p.Discover != d {
+		p, ok := prev.Named(strings.TrimSpace(e.Name))
+		if !ok || p.Discover != d || p.CIMode() != e.CIMode() || p.Upstream != strings.TrimSpace(e.Upstream) {
 			return true
 		}
 	}
@@ -742,6 +753,24 @@ func seenBefore(items []settings.Environment, name string) bool {
 		}
 	}
 	return false
+}
+
+// keptAcrossKinds refuses a masked value for a channel whose kind changed.
+// Stored values are matched by name, so the mask would bring back the old
+// kind's credential under the new one: a Lark signing secret saved as a bot
+// token, a bot token used to sign Lark messages. Both look saved and fail
+// at the first message; asking for the value again costs one paste.
+func keptAcrossKinds(prefix string, ch settings.Channel, prev []settings.Channel, add func(*validate.FieldError)) {
+	i := slices.IndexFunc(prev, func(p settings.Channel) bool { return p.Name == ch.Name })
+	if i < 0 || prev[i].Kind == ch.Kind {
+		return
+	}
+	if ch.URL == settings.Masked {
+		add(validate.FieldKey(prefix+".url", "s.reenterAfterKind"))
+	}
+	if ch.Secret == settings.Masked {
+		add(validate.FieldKey(prefix+".secret", "s.reenterAfterKind"))
+	}
 }
 
 func validateChannel(prefix string, ch settings.Channel, add func(*validate.FieldError)) {

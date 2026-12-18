@@ -95,6 +95,16 @@ func TestTelegramTopicAndButton(t *testing.T) {
 	}
 }
 
+// Telegram counts UTF-16 units, so an emoji is two: a reason full of them
+// must still fit.
+func TestEmojiCountTwiceTowardsTheTelegramLimit(t *testing.T) {
+	r := &release.Release{ID: "REL-4", Env: "qa", Title: "cart → qa", Reason: strings.Repeat("🚀", 3000)}
+	text, _ := tgBody(t, tgChannel(), Message{Release: r, Event: EventSucceeded})
+	if n := utf16Len(text); n > telegramLimit {
+		t.Errorf("%d UTF-16 units", n)
+	}
+}
+
 // A batch too long for one message is cut short, and says so.
 func TestALargeBatchStillFitsATelegramMessage(t *testing.T) {
 	r := &release.Release{ID: "REL-3", Env: "qa", Title: "batch → qa"}
@@ -104,7 +114,7 @@ func TestALargeBatchStillFitsATelegramMessage(t *testing.T) {
 		r.Items = append(r.Items, release.Item{Kind: release.KindImage, Payload: p, Status: release.ItemSucceeded})
 	}
 	text, _ := tgBody(t, tgChannel(), Message{Release: r, Event: EventSucceeded})
-	if n := len([]rune(text)); n > telegramLimit {
+	if n := utf16Len(text); n > telegramLimit {
 		t.Errorf("%d characters", n)
 	}
 	if !strings.Contains(text, "<i>") {

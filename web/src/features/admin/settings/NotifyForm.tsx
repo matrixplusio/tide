@@ -70,7 +70,7 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
   const [testing, setTesting] = useState<number | null>(null)
   const [formError, setFormError] = useState<unknown>(null)
   const form = useForm<NotifyValues>({ resolver: zodResolver(notifySchema), mode: 'onTouched', defaultValues: toValues(initial) })
-  const { register, handleSubmit, formState, control, watch, getValues, setError, clearErrors } = form
+  const { register, handleSubmit, formState, control, watch, getValues, setValue, setError, clearErrors } = form
   const channels = useFieldArray({ control, name: 'channels' })
   const rules = useFieldArray({ control, name: 'rules' })
   const errors = formState.errors
@@ -162,7 +162,19 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
                 {(p) => <Input {...p} {...register(`channels.${i}.name`)} placeholder="ops" autoComplete="off" />}
               </FormField>
               <FormField label={t('notifyForm.kind')} error={e?.kind?.message} required>
-                {(p) => <Select {...p} {...register(`channels.${i}.kind`)} options={kinds.map(([v, k]) => [v, t(k)] as const)} />}
+                {(p) => (
+                  <Select
+                    {...p}
+                    {...register(`channels.${i}.kind`, {
+                      // A stored value belongs to the kind it was saved for: a
+                      // Lark signing secret is no bot token. Ask for it again.
+                      onChange: () => {
+                        for (const k of ['url', 'secret'] as const) if (getValues(`channels.${i}.${k}`) === MASK) setValue(`channels.${i}.${k}`, '')
+                      },
+                    })}
+                    options={kinds.map(([v, k]) => [v, t(k)] as const)}
+                  />
+                )}
               </FormField>
               {telegram ? (
                 <>
