@@ -40,7 +40,7 @@ func TestPickTakesTheNewestUnseenBuild(t *testing.T) {
 	}
 	running := cand(digestB, mark.Add(time.Minute))
 	running.Current = true
-	if _, ok := pick([]plan.Candidate{running}, mark, nil, live{runs: true}); ok != pickNone {
+	if _, ok := pick([]plan.Candidate{running}, mark, nil, live{cached: "running"}); ok != pickNone {
 		t.Error("what runs was reported as a new build")
 	}
 }
@@ -55,7 +55,7 @@ func TestPickDoesNotRollBack(t *testing.T) {
 	running.Current, running.BuiltAt = true, &now
 	older := cand(digestA, mark.Add(time.Second))
 	older.BuiltAt = &old
-	if got, ok := pick([]plan.Candidate{running, older}, mark, nil, live{runs: true}); ok != pickNone {
+	if got, ok := pick([]plan.Candidate{running, older}, mark, nil, live{cached: "running"}); ok != pickNone {
 		t.Errorf("reported %s, which is what runs or older than it", got.Digest)
 	}
 	// The newest is not what runs, but was built before it.
@@ -63,7 +63,7 @@ func TestPickDoesNotRollBack(t *testing.T) {
 	running.Current = true
 	newer := mark.Add(time.Minute)
 	older.CreatedAt = &newer
-	if _, ok := pick([]plan.Candidate{running, older}, mark.Add(time.Second), nil, live{runs: true}); ok != pickNone {
+	if _, ok := pick([]plan.Candidate{running, older}, mark.Add(time.Second), nil, live{cached: "running"}); ok != pickNone {
 		t.Error("an image built before the running one was reported")
 	}
 }
@@ -77,15 +77,15 @@ func TestPickWaitsWhenItCannotTellOlderFromNewer(t *testing.T) {
 	running := cand(digestA, mark)
 	running.Current, running.BuiltAt = true, &built
 	next := cand(digestB, mark.Add(time.Minute))
-	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{runs: true}); got != pickUnsure {
+	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{cached: "running"}); got != pickUnsure {
 		t.Errorf("new build of unknown age: got %v, want to wait", got)
 	}
 	next.BuiltAt, running.BuiltAt = &mark, nil
-	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{runs: true}); got != pickUnsure {
+	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{cached: "running"}); got != pickUnsure {
 		t.Errorf("running build of unknown age: got %v, want to wait", got)
 	}
 	// Something runs but its freight is gone: its age is unknown too.
-	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true}); got != pickUnsure {
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{cached: "running"}); got != pickUnsure {
 		t.Errorf("running freight not listed: got %v, want to wait", got)
 	}
 	// Nothing runs yet: there is nothing to roll back.
@@ -103,23 +103,53 @@ func TestPickFallsBackToWhatRuns(t *testing.T) {
 	built, older, newer := mark.Add(-time.Hour), mark.Add(-48*time.Hour), mark
 	next := cand(digestB, mark.Add(time.Minute))
 	next.BuiltAt = &older
-	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true, image: argoImage, digest: digestA, builtAt: &built}); got != pickNone {
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{image: argoImage, digest: digestA, builtAt: &built}); got != pickNone {
 		t.Errorf("older than what Argo CD shows running: got %v", got)
 	}
 	next.BuiltAt = &newer
-	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true, image: argoImage, digest: digestA, builtAt: &built}); got != pickNew {
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{image: argoImage, digest: digestA, builtAt: &built}); got != pickNew {
 		t.Errorf("newer than what Argo CD shows running: got %v", got)
 	}
 	running := cand(digestA, mark)
 	running.Current = true
-	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{runs: true, image: argoImage, digest: digestA, builtAt: &built}); got != pickNew {
+	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{image: argoImage, digest: digestA, builtAt: &built}); got != pickNew {
 		t.Errorf("running freight without a build time, Argo CD's used: got %v", got)
 	}
-	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true, image: argoImage, digest: digestB}); got != pickNone {
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{image: argoImage, digest: digestB}); got != pickNone {
 		t.Errorf("what Argo CD shows running was reported: got %v", got)
 	}
-	if got := liveOf(&catalog.Deployment{Images: []string{"registry.example.com/acme/cart:v0"}}, ""); !got.runs {
-		t.Error("a stage with no freight read but an image running counts as running nothing")
+}
+
+// A new service runs only its placeholder: an image Argo CD lists but the
+// registry does not know, so no digest. That is not running anything, and
+// its first build is reported. Same for an app whose only image is another
+// repository's.
+func TestPickTakesAPlaceholderForNothing(t *testing.T) {
+	mark := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	first := cand(digestB, mark.Add(time.Minute))
+	placeholder := liveOf(&catalog.Deployment{Image: argoImage, Images: []string{argoImage + ":placeholder"}}, "")
+	if _, got := pick([]plan.Candidate{first}, mark, nil, placeholder); got != pickNew {
+		t.Errorf("first build behind a placeholder: got %v, want it reported", got)
+	}
+	other := liveOf(&catalog.Deployment{Image: "registry.example.com/acme/proxy", Digest: digestA}, "")
+	if _, got := pick([]plan.Candidate{first}, mark, nil, other); got != pickNew {
+		t.Errorf("first build beside another repository's image: got %v, want it reported", got)
+	}
+}
+
+// The catalog's build time is for the freight it last saw in the stage. Once
+// the stage holds another, that time says nothing about what runs: freshly
+// promoted to Y, with the catalog still on the older X, a build between the
+// two would pass as newer and replace Y.
+func TestPickUsesTheCatalogOnlyForWhatItSaw(t *testing.T) {
+	mark := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	x, z := mark.Add(-48*time.Hour), mark.Add(-24*time.Hour)
+	y := cand(digestB, mark.Add(time.Second))
+	newer := cand(digestC, mark.Add(time.Minute))
+	newer.BuiltAt = &z
+	now := live{freight: y.Freight, cached: "x-freight", image: argoImage, digest: digestA, builtAt: &x}
+	if _, got := pick([]plan.Candidate{y, newer}, mark, nil, now); got != pickUnsure {
+		t.Errorf("judged by the freight the catalog saw before: got %v, want to wait", got)
 	}
 }
 
@@ -130,7 +160,7 @@ func TestPickDoesNotJudgeByAnotherImage(t *testing.T) {
 	sidecar, older := mark.Add(-90*24*time.Hour), mark.Add(-48*time.Hour)
 	next := cand(digestB, mark.Add(time.Minute))
 	next.BuiltAt = &older
-	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true, image: "registry.example.com/acme/proxy", digest: digestA, builtAt: &sidecar}); got != pickUnsure {
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{cached: "running", image: "registry.example.com/acme/proxy", digest: digestA, builtAt: &sidecar}); got != pickUnsure {
 		t.Errorf("judged by a sidecar's build time: got %v, want to wait", got)
 	}
 }
@@ -144,7 +174,7 @@ func TestPickGoesByTheStageAsReadNow(t *testing.T) {
 	was.Current, was.BuiltAt = true, &before
 	is := cand(digestB, mark.Add(2*time.Second))
 	is.BuiltAt = &now
-	if _, got := pick([]plan.Candidate{was, is}, mark, nil, live{runs: true, freight: is.Freight}); got != pickNone {
+	if _, got := pick([]plan.Candidate{was, is}, mark, nil, live{freight: is.Freight}); got != pickNone {
 		t.Errorf("what the stage holds now was reported as new: %v", got)
 	}
 }
@@ -344,18 +374,18 @@ func TestIngestWaitsForTheBuildTimes(t *testing.T) {
 	running := cand(digestA, t0)
 	running.Current, running.BuiltAt = true, &built
 	none := func(plan.Candidate) (map[string]string, error) { return nil, nil }
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, live{runs: true}); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	next := cand(digestB, t0.Add(time.Minute))
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{runs: true}); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err == nil {
 		t.Fatal("a build of unknown age was reported")
 	}
 	next.BuiltAt = &rebuilt
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{runs: true}); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err != nil {
@@ -378,14 +408,14 @@ func TestIngestMovesPastAReportedBuildOfUnknownAge(t *testing.T) {
 	none := func(plan.Candidate) (map[string]string, error) { return nil, nil }
 	running := cand(digestA, t0)
 	running.Current = true
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, live{runs: true}); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := x.Accept(ctx, tok, Request{Service: "cart", Env: "dev", Digest: digestB}); err != nil {
 		t.Fatal(err)
 	}
 	next := cand(digestB, t0.Add(time.Minute))
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{runs: true}); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{cached: "running"}); err != nil {
 		t.Fatal(err)
 	}
 	if mark, _, _, _ := x.PG.CI.DiscoveryMark(ctx, "dev", "cart"); !mark.Equal(t0.Add(time.Minute)) {

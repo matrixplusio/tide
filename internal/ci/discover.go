@@ -246,25 +246,18 @@ func (s *Service) discoverService(ctx context.Context, j discoverJob) error {
 	return s.ingest(wctx, tok, env, d.Service, cands.Items, labels, liveOf(d, cands.StageFreight))
 }
 
-// live is what the stage runs. freight is Kargo's, read this pass; image,
-// digest and builtAt are what Argo CD shows, from the catalog, and stand in
-// when the freight cannot say how old it is — but only for the same
-// repository: a service runs more than one image, and the first Argo CD
-// lists may be a sidecar's.
+// live is what the stage runs. freight is the stage's freight as read this
+// pass. The rest is the catalog's, which may be older: cached is the freight
+// it last saw in the stage, and image, digest and builtAt the image it took
+// to be running — that freight's, or failing that the first Argo CD lists.
 type live struct {
-	runs          bool
-	freight       string
-	image, digest string
-	builtAt       *time.Time
+	freight, cached string
+	image, digest   string
+	builtAt         *time.Time
 }
 
-// liveOf counts any sign of something running as running: a stage Tide could
-// not read, or one Kargo has no history for, is not a stage running nothing.
 func liveOf(d *catalog.Deployment, stageFreight string) live {
-	return live{
-		runs:    stageFreight != "" || d.Freight != "" || d.Digest != "" || len(d.Images) > 0,
-		freight: stageFreight, image: d.Image, digest: d.Digest, builtAt: d.BuiltAt,
-	}
+	return live{freight: stageFreight, cached: d.Freight, image: d.Image, digest: d.Digest, builtAt: d.BuiltAt}
 }
 
 // ingest turns what is new in a service's freight since its mark into at
@@ -406,18 +399,27 @@ func pick(cands []plan.Candidate, mark time.Time, seen []string, now live) (plan
 	if best == nil {
 		return plan.Candidate{}, pickNone
 	}
+	// The catalog's image counts only for this repository and only with a
+	// digest: a service runs more than one image, and one the registry does
+	// not know — a new service's placeholder — is not a build that runs.
 	argo := now.digest != "" && sameRepo(now.image, best.Image)
 	if current != nil && strings.EqualFold(best.Digest, current.Digest) || argo && strings.EqualFold(best.Digest, now.digest) {
 		return plan.Candidate{}, pickNone
 	}
-	if !now.runs {
+	// Either freight counts as running: a stage that read back empty after
+	// the catalog saw freight in it is more likely misread than emptied.
+	if now.freight == "" && now.cached == "" && !argo {
 		return *best, pickNew
 	}
 	var built *time.Time
 	switch {
 	case current != nil && current.BuiltAt != nil:
 		built = current.BuiltAt
-	case argo:
+	case argo && (current != nil && strings.EqualFold(current.Digest, now.digest) ||
+		current == nil && (now.freight == "" || now.freight == now.cached)):
+		// The catalog's build time, only while it is for what runs now: just
+		// after a promotion it is still the previous freight's, and a build
+		// between the two would pass as newer.
 		built = now.builtAt
 	}
 	if built == nil || best.BuiltAt == nil {
