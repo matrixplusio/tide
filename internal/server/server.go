@@ -147,6 +147,7 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	}
 	go exec.Run(ctx)
 	go ciSvc.Run(ctx)
+	go ciSvc.RunDiscovery(ctx)
 	go purgeSessions(ctx, authSvc)
 
 	srv := &http.Server{

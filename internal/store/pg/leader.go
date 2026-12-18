@@ -13,6 +13,9 @@ import (
 const (
 	LockExecutor = 7419002
 	LockCIIntake = 7419003
+	// LockCIDiscovery is apart from LockCIIntake so reading Kargo, however
+	// slow, never holds up turning reported builds into releases.
+	LockCIDiscovery = 7419004
 )
 
 // Lead calls work on every tick, but only while this replica holds the

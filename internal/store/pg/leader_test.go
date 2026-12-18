@@ -126,10 +126,11 @@ func TestLeadershipMovesWhenTheLeaderStops(t *testing.T) {
 	wg.Wait()
 }
 
-// The two loops must not contend: the executor and the CI worker may lead on
-// different replicas.
-func TestTheTwoLoopsUseDifferentLocks(t *testing.T) {
-	if pg.LockExecutor == pg.LockCIIntake {
-		t.Fatalf("both loops use lock %d, so only one of them can ever run", pg.LockExecutor)
+// The loops must not contend: the executor, the CI worker and CI discovery
+// may lead on different replicas.
+func TestTheLoopsUseDifferentLocks(t *testing.T) {
+	locks := map[int64]bool{pg.LockExecutor: true, pg.LockCIIntake: true, pg.LockCIDiscovery: true}
+	if len(locks) != 3 {
+		t.Fatalf("two loops share a lock, so only one of them can ever run: %v", locks)
 	}
 }

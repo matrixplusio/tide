@@ -53,10 +53,11 @@ type Service struct {
 	Wait time.Duration
 	Tick time.Duration
 	// DiscoverEvery is how often environments that discover builds have
-	// their freight read; zero means DefaultDiscoverEvery. discovered is
-	// when that last happened.
+	// their freight read; zero means DefaultDiscoverEvery. discoverFrom is
+	// where the next pass starts, so a pass cut short does not leave the
+	// same services unread every time.
 	DiscoverEvery time.Duration
-	discovered    atomic.Int64
+	discoverFrom  atomic.Int64
 	// waiting is the build each env/service is held on, so the warning
 	// that says so is given once per build rather than every pass.
 	waiting sync.Map
@@ -75,6 +76,9 @@ func (s *Service) tick() time.Duration {
 	}
 	return DefaultTick
 }
+
+// auditWrite bounds writing an intake's audit entry once the intake is in.
+const auditWrite = 5 * time.Second
 
 // Request is one notification from a pipeline.
 type Request struct {
@@ -178,10 +182,14 @@ func (s *Service) Accept(ctx context.Context, token *pg.CIToken, req Request) (*
 		return nil, false, err
 	}
 	if accepted {
-		_ = s.PG.Audit.Write(ctx, Actor(token), "ci.intake", req.Service, req.JiraTicket, map[string]any{
+		// The intake is in: its audit entry must not be lost to the caller's
+		// deadline running out right after.
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWrite)
+		_ = s.PG.Audit.Write(actx, Actor(token), "ci.intake", req.Service, req.JiraTicket, map[string]any{
 			"env": req.Env, "image": req.Image, "digest": req.Digest, "commit": req.Commit,
 			"pipeline": req.Pipeline, "ciActor": req.Actor, "key": key, "source": cmp.Or(req.Source, "pipeline"),
 		})
+		cancel()
 		if req.Warning != "" {
 			s.announce(ctx, req, notify.EventBuildWarning, req.Warning)
 		}
@@ -299,16 +307,17 @@ func Actor(t *pg.CIToken) audit.Actor {
 // intake would be marked failed while the other one's release was running —
 // the page would say "failed" about a release that is deploying.
 func (s *Service) Run(ctx context.Context) {
-	pg.Lead(ctx, s.PG.DB(), pg.LockCIIntake, s.tick(), "ci intake", func(ctx context.Context) {
-		// Here and not in Process, which the API also runs right after a
-		// pipeline reports: reading every project's freight does not belong
-		// in somebody's request. Before the pass, so a build found now is
-		// released in it.
-		if s.Hub != nil && s.discoverDue(time.Now()) {
-			s.discover(ctx)
-		}
-		s.Process(ctx)
-	})
+	pg.Lead(ctx, s.PG.DB(), pg.LockCIIntake, s.tick(), "ci intake", s.Process)
+}
+
+// RunDiscovery reads Kargo for environments that discover builds, until ctx
+// is cancelled. A loop and a lock of its own: a pass can take most of a
+// minute when Kargo is slow, and reported builds must not wait on it.
+func (s *Service) RunDiscovery(ctx context.Context) {
+	if s.Hub == nil {
+		return
+	}
+	pg.Lead(ctx, s.PG.DB(), pg.LockCIDiscovery, s.discoverEvery(), "ci discovery", s.discover)
 }
 
 // warehousesFor resolves which Kargo warehouses feed this service in this

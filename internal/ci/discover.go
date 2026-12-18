@@ -15,6 +15,7 @@ import (
 	"tide/internal/release"
 	"tide/internal/settings"
 	"tide/internal/store/pg"
+	"tide/internal/upstream/registry"
 	"tide/internal/validate"
 )
 
@@ -25,11 +26,13 @@ import (
 // report would — same policy, same approvals, same notifications, under the
 // CI token the environment names.
 
-// discoverRead bounds reading one service's freight and images. A pass runs
-// in the leader loop ahead of the intakes, so a Kargo or registry that hangs
-// must not hold those up for long; under the upstream client's own 30s, so
-// it is this limit that ends the wait.
+// discoverRead bounds reading one service's freight and images: under the
+// upstream client's own 30s, so it is this limit that ends the wait.
 const discoverRead = 20 * time.Second
+
+// discoverBudget bounds starting services in one pass, under the minute
+// between passes. What a pass does not reach, the next one starts with.
+const discoverBudget = 50 * time.Second
 
 // discoverWrite bounds recording what was found. Apart from the read limit:
 // running out of time to read must not cut an intake off from its audit
@@ -57,15 +60,6 @@ func (s *Service) discoverEvery() time.Duration {
 		return s.DiscoverEvery
 	}
 	return DefaultDiscoverEvery
-}
-
-// discoverDue reports whether a discovery pass is due, and claims it.
-func (s *Service) discoverDue(now time.Time) bool {
-	last := s.discovered.Load()
-	if last != 0 && now.Sub(time.Unix(0, last)) < s.discoverEvery() {
-		return false
-	}
-	return s.discovered.CompareAndSwap(last, now.UnixNano())
 }
 
 // discover makes one pass over every environment that discovers builds.
@@ -131,7 +125,8 @@ func (s *Service) discover(ctx context.Context) {
 			jobs = append(jobs, discoverJob{tok: r.tok, env: r.env.Name, d: d})
 		}
 	}
-	sweep(ctx, jobs, discoverRead, s.discoverService)
+	next := sweep(ctx, jobs, int(s.discoverFrom.Load()), discoverRead, discoverBudget, s.discoverService)
+	s.discoverFrom.Store(int64(next))
 }
 
 type discoverJob struct {
@@ -140,46 +135,89 @@ type discoverJob struct {
 	d   *catalog.Deployment
 }
 
-// sweep runs each job under its own read limit. An upstream that runs out of
-// time is not asked again this pass: every service behind it would wait the
-// same, and the environments after it would never be looked at. Its services
-// keep their marks and are looked at next pass.
-func sweep(ctx context.Context, jobs []discoverJob, limit time.Duration, run func(context.Context, discoverJob) error) {
+// sweep runs the jobs in turn from start, each under its own read limit,
+// starting none once budget is spent, and returns where the next pass should
+// start: the first job this one did not run, so every service gets its turn
+// however often passes are cut short.
+//
+// An upstream whose read runs out of time is not asked again this pass:
+// every service behind it would wait the same. Starting the next pass at its
+// first skipped service means one service that always hangs does not keep
+// the others behind the same upstream unread.
+func sweep(ctx context.Context, jobs []discoverJob, start int, limit, budget time.Duration, run func(context.Context, discoverJob) error) int {
+	n := len(jobs)
+	if n == 0 {
+		return 0
+	}
+	start %= n
+	end := time.Now().Add(budget)
 	slow := map[string]bool{}
 	var skipped []string
-	for _, j := range jobs {
-		if ctx.Err() != nil {
-			zap.L().Info("ci discovery: pass stopped", zap.Error(ctx.Err()))
-			return
+	next := -1
+	for k := range n {
+		i := (start + k) % n
+		j := jobs[i]
+		if ctx.Err() != nil || time.Now().After(end) {
+			if ctx.Err() != nil {
+				zap.L().Info("ci discovery: pass stopped", zap.Error(ctx.Err()))
+			} else {
+				zap.L().Warn("ci discovery: pass out of time, the rest go first next pass", zap.Int("left", n-k), zap.Duration("budget", budget))
+			}
+			if next < 0 {
+				next = i
+			}
+			break
 		}
 		if slow[j.d.Upstream] {
 			skipped = append(skipped, j.env+"/"+j.d.Service)
+			if next < 0 {
+				next = i
+			}
 			continue
 		}
 		rctx, cancel := context.WithTimeout(ctx, limit)
 		err := run(rctx, j)
-		timedOut := ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(rctx.Err(), context.DeadlineExceeded))
 		cancel()
+		var sr slowReadError
 		switch {
-		case timedOut:
+		case ctx.Err() != nil:
+		case errors.As(err, &sr):
 			slow[j.d.Upstream] = true
 			zap.L().Warn("ci discovery: upstream too slow, left for the next pass", zap.String("upstream", j.d.Upstream),
 				zap.String("service", j.d.Service), zap.String("env", j.env), zap.Duration("limit", limit))
-		case err != nil && ctx.Err() == nil:
+		case err != nil:
 			zap.L().Warn("ci discovery: looking for new builds failed", zap.String("service", j.d.Service), zap.String("env", j.env), zap.Error(err))
 		}
 	}
 	if len(skipped) > 0 {
 		zap.L().Warn("ci discovery: skipped behind a slow upstream", zap.Strings("services", skipped))
 	}
+	if next < 0 {
+		return start
+	}
+	return next
 }
+
+// slowReadError is reading an upstream running out of time: the upstream's doing,
+// and a reason to leave it alone this pass. A write running out is not.
+type slowReadError struct{ error }
+
+func (e slowReadError) Unwrap() error { return e.error }
 
 // discoverService reads one service's freight under ctx's read limit and
 // records what it found under a limit of its own.
 func (s *Service) discoverService(ctx context.Context, j discoverJob) error {
 	tok, env, d := j.tok, j.env, j.d
 	cands, err := plan.List(ctx, s.Hub, d, nil, true)
+	if err == nil {
+		// List leaves out build times it could not read in time rather
+		// than fail; a list cut short is no list to judge by.
+		err = ctx.Err()
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return slowReadError{err}
+		}
 		return err
 	}
 	// A stage fed by another stage takes promoted freight, not new builds:
@@ -187,37 +225,46 @@ func (s *Service) discoverService(ctx context.Context, j discoverJob) error {
 	if !cands.Direct {
 		return nil
 	}
-	labels := func(c plan.Candidate) map[string]string {
+	// Labels are optional, but not when reading them ran out of time: the
+	// build would go in without them for good. Read with the read limit, and
+	// a timeout is a slow read like any other.
+	labels := func(c plan.Candidate) (map[string]string, error) {
 		cl, err := s.Hub.ClientsFor(ctx, env)
-		if err != nil {
-			return nil
+		if err == nil {
+			var img *registry.Image
+			if img, err = s.Hub.Inspect(ctx, cl, c.Image, c.Digest); err == nil {
+				return img.Labels, nil
+			}
 		}
-		img, err := s.Hub.Inspect(ctx, cl, c.Image, c.Digest)
-		if err != nil {
-			return nil
+		if ctx.Err() != nil {
+			return nil, slowReadError{err}
 		}
-		return img.Labels
+		return nil, nil
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoverWrite)
 	defer cancel()
-	return s.ingest(wctx, tok, env, d.Service, cands.Items, labels, liveOf(d))
+	return s.ingest(wctx, tok, env, d.Service, cands.Items, labels, liveOf(d, cands.StageFreight))
 }
 
-// live is what the stage runs, as the catalog last saw it: Kargo's current
-// freight, or failing that the image Argo CD shows. Used where the freight
-// list cannot say — the running freight gone from it, or its image no
-// longer in the registry.
+// live is what the stage runs. freight is Kargo's, read this pass; image,
+// digest and builtAt are what Argo CD shows, from the catalog, and stand in
+// when the freight cannot say how old it is — but only for the same
+// repository: a service runs more than one image, and the first Argo CD
+// lists may be a sidecar's.
 type live struct {
-	runs    bool
-	digest  string
-	builtAt *time.Time
+	runs          bool
+	freight       string
+	image, digest string
+	builtAt       *time.Time
 }
 
-// liveOf reads the deployment. Either source counts as running: the catalog
-// keeps a stage it could not read with no freight, and that is not a stage
-// running nothing.
-func liveOf(d *catalog.Deployment) live {
-	return live{runs: d.Freight != "" || d.Digest != "", digest: d.Digest, builtAt: d.BuiltAt}
+// liveOf counts any sign of something running as running: a stage Tide could
+// not read, or one Kargo has no history for, is not a stage running nothing.
+func liveOf(d *catalog.Deployment, stageFreight string) live {
+	return live{
+		runs:    stageFreight != "" || d.Freight != "" || d.Digest != "" || len(d.Images) > 0,
+		freight: stageFreight, image: d.Image, digest: d.Digest, builtAt: d.BuiltAt,
+	}
 }
 
 // ingest turns what is new in a service's freight since its mark into at
@@ -231,19 +278,20 @@ func liveOf(d *catalog.Deployment) live {
 // fail first, which is how an older image ends up replacing the running one.
 // Hence also: nothing older than what runs, and not what runs.
 func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service string, cands []plan.Candidate,
-	labels func(plan.Candidate) map[string]string, now live) error {
+	labels func(plan.Candidate) (map[string]string, error), now live) error {
 	mark, seen, ok, err := s.PG.CI.DiscoveryMark(ctx, env, service)
 	if err != nil {
 		return err
 	}
 	newest, atNewest := latest(cands)
+	key := env + "/" + service
 	if !ok {
+		s.waiting.Delete(key)
 		// Zero when there is no freight yet: every freight after that is new.
 		// Not Tide's clock — freight is stamped by Kargo's cluster, and a
 		// clock running ahead here would hide the first build for good.
 		return s.PG.CI.SetDiscoveryMark(ctx, env, service, newest, atNewest)
 	}
-	key := env + "/" + service
 	switch c, res := pick(cands, mark, seen, now); res {
 	case pickUnsure:
 		// A build already reported needs no age: it is handled either way.
@@ -278,14 +326,18 @@ func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service stri
 // Refusals are recorded and announced by Accept and are an answer; any other
 // error is not, and is returned so the mark does not move past the image.
 func (s *Service) report(ctx context.Context, tok *pg.CIToken, env, service string, c plan.Candidate,
-	labels func(plan.Candidate) map[string]string) error {
+	labels func(plan.Candidate) (map[string]string, error)) error {
 	// A pipeline may have reported this image after all, under a key of its
 	// own choosing; or it came round again. Either way it is not new.
 	known, err := s.PG.CI.KnownDigest(ctx, service, env, c.Digest)
 	if err != nil || known {
 		return err
 	}
-	req := fromLabels(labels(c))
+	l, err := labels(c)
+	if err != nil {
+		return err
+	}
+	req := fromLabels(l)
 	req.Service, req.Env, req.Digest, req.Image, req.Source = service, env, c.Digest, imageRef(c), SourceDiscovery
 	if _, _, err := s.Accept(ctx, tok, req); err != nil {
 		if refused(err) {
@@ -334,7 +386,7 @@ func pick(cands []plan.Candidate, mark time.Time, seen []string, now live) (plan
 	mark = mark.Truncate(time.Second)
 	var current *plan.Candidate
 	for i := range cands {
-		if cands[i].Current {
+		if now.freight != "" && cands[i].Freight == now.freight || now.freight == "" && cands[i].Current {
 			current = &cands[i]
 		}
 	}
@@ -351,15 +403,22 @@ func pick(cands []plan.Candidate, mark time.Time, seen []string, now live) (plan
 			best = c
 		}
 	}
-	if best == nil || best.Current || current != nil && best.Digest == current.Digest || strings.EqualFold(best.Digest, now.digest) {
+	if best == nil {
+		return plan.Candidate{}, pickNone
+	}
+	argo := now.digest != "" && sameRepo(now.image, best.Image)
+	if current != nil && strings.EqualFold(best.Digest, current.Digest) || argo && strings.EqualFold(best.Digest, now.digest) {
 		return plan.Candidate{}, pickNone
 	}
 	if !now.runs {
 		return *best, pickNew
 	}
-	built := now.builtAt
-	if current != nil && current.BuiltAt != nil {
+	var built *time.Time
+	switch {
+	case current != nil && current.BuiltAt != nil:
 		built = current.BuiltAt
+	case argo:
+		built = now.builtAt
 	}
 	if built == nil || best.BuiltAt == nil {
 		return *best, pickUnsure
@@ -377,6 +436,12 @@ const (
 	pickNew                      // report it
 	pickUnsure                   // new, but its age against what runs is unknown
 )
+
+func sameRepo(a, b string) bool {
+	_, ra := registry.SplitImage(a)
+	_, rb := registry.SplitImage(b)
+	return ra != "" && ra == rb
+}
 
 // second is a freight's creation time as Kargo stamps it, whole seconds.
 // The mark comes back from PostgreSQL with microseconds at most; comparing

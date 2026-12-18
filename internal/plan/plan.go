@@ -91,6 +91,9 @@ type Candidates struct {
 	TotalCount     int         `json:"totalCount"`
 	// Gate is the cross-site verification applied, if any.
 	Gate *Gate `json:"gate,omitempty"`
+	// StageFreight is the freight the stage holds as read for this list,
+	// where Candidate.Current goes by the catalog, which may be older.
+	StageFreight string `json:"-"`
 }
 
 // List returns freight for service→env. By default only freight Kargo
@@ -130,6 +133,9 @@ func List(ctx context.Context, hub *catalog.Hub, d *catalog.Deployment, gate *Ga
 	}
 	out := &Candidates{Deployment: d, UpstreamStages: stage.UpstreamStages(), AvailableCount: len(available), TotalCount: len(everything)}
 	out.Warehouses, out.Direct = stage.Warehouses()
+	if cur := stage.Current(); cur != nil {
+		out.StageFreight = cur.Name
+	}
 	// With a gate, availability also depends on the other site, so list
 	// everything and filter after applying it.
 	src := available
