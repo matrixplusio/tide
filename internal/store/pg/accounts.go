@@ -41,10 +41,13 @@ type User struct {
 	LarkIDSource string `json:"larkIdSource,omitempty"`
 	// TeamsID is the Microsoft Entra object id a Teams card mentions this
 	// person by, with where it came from.
-	TeamsID       string     `json:"teamsId,omitempty"`
-	TeamsIDSource string     `json:"teamsIdSource,omitempty"`
-	LastLoginAt   *time.Time `json:"lastLoginAt,omitempty"`
-	CreatedAt     time.Time  `json:"createdAt"`
+	TeamsID       string `json:"teamsId,omitempty"`
+	TeamsIDSource string `json:"teamsIdSource,omitempty"`
+	// TelegramID is the numeric Telegram user id a Telegram message
+	// mentions this person by. Only an administrator sets it.
+	TelegramID  string     `json:"telegramId,omitempty"`
+	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
 }
 
 // userColumns selects a User; scanUsers reads rows produced with it.
@@ -53,7 +56,7 @@ const userColumns = `u.id, u.sub, u.method, COALESCE(u.username, ''), u.name, CO
 	COALESCE((SELECT jsonb_agg(jsonb_build_object('id', r.id, 'name', r.name) ORDER BY r.id)
 	          FROM role_bindings b JOIN roles r ON r.id = b.role_id WHERE b.subject = 'user:' || u.sub), '[]'),
 	u.disabled, COALESCE(u.lark_id, ''), COALESCE(u.lark_id_source, ''), COALESCE(u.teams_id, ''), COALESCE(u.teams_id_source, ''),
-	u.last_login_at, u.created_at`
+	COALESCE(u.telegram_id, ''), u.last_login_at, u.created_at`
 
 func (a *Accounts) queryUsers(ctx context.Context, query string, args ...any) ([]User, error) {
 	rows, err := a.db.WithContext(ctx).Raw(query, args...).Rows()
@@ -66,7 +69,7 @@ func (a *Accounts) queryUsers(ctx context.Context, query string, args ...any) ([
 		var u User
 		var groups, local, roles []byte
 		if err := rows.Scan(&u.ID, &u.Sub, &u.Method, &u.Username, &u.Name, &u.Email, &groups, &local, &roles,
-			&u.Disabled, &u.LarkID, &u.LarkIDSource, &u.TeamsID, &u.TeamsIDSource, &u.LastLoginAt, &u.CreatedAt); err != nil {
+			&u.Disabled, &u.LarkID, &u.LarkIDSource, &u.TeamsID, &u.TeamsIDSource, &u.TelegramID, &u.LastLoginAt, &u.CreatedAt); err != nil {
 			return nil, err
 		}
 		u.Groups, u.LocalGroups, u.Roles = []string{}, []string{}, []RoleRef{}
@@ -226,9 +229,22 @@ func (a *Accounts) SetTeamsID(ctx context.Context, userID int64, id string) (boo
 	return res.RowsAffected > 0, res.Error
 }
 
+// TelegramIDPattern is a Telegram user id: digits only, for the same reason
+// as LarkIDPattern. Telegram ids fit in 52 bits, so 16 digits at most.
+var TelegramIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,15}$`)
+
+// SetTelegramID is an administrator setting or clearing a user's Telegram id.
+func (a *Accounts) SetTelegramID(ctx context.Context, userID int64, id string) (bool, error) {
+	if id != "" && !TelegramIDPattern.MatchString(id) {
+		return false, fmt.Errorf("telegram id %q is not a Telegram user id", id)
+	}
+	res := a.db.WithContext(ctx).Exec(`UPDATE users SET telegram_id = NULLIF($2, '') WHERE id = $1`, userID, id)
+	return res.RowsAffected > 0, res.Error
+}
+
 // LarkMentions returns the enabled users named by subs or in any of groups —
 // IdP groups at their last sign-in and Tide groups alike, as approval rules
-// name them — with their Lark and Teams ids, skipping those with neither.
+// name them — with their Lark, Teams and Telegram ids, skipping those with none.
 func (a *Accounts) LarkMentions(ctx context.Context, subs, groups []string) ([]Mention, error) {
 	if len(subs) == 0 && len(groups) == 0 {
 		return nil, nil
@@ -240,8 +256,9 @@ func (a *Accounts) LarkMentions(ctx context.Context, subs, groups []string) ([]M
 		groups = []string{}
 	}
 	var out []Mention
-	err := a.db.WithContext(ctx).Raw(`SELECT DISTINCT COALESCE(u.lark_id, '') AS id, COALESCE(u.teams_id, '') AS teams_id, u.name FROM users u
-		WHERE (u.lark_id IS NOT NULL OR u.teams_id IS NOT NULL) AND NOT u.disabled AND (
+	err := a.db.WithContext(ctx).Raw(`SELECT DISTINCT COALESCE(u.lark_id, '') AS id, COALESCE(u.teams_id, '') AS teams_id,
+		COALESCE(u.telegram_id, '') AS telegram_id, u.name FROM users u
+		WHERE (u.lark_id IS NOT NULL OR u.teams_id IS NOT NULL OR u.telegram_id IS NOT NULL) AND NOT u.disabled AND (
 			u.sub = ANY($1)
 			-- idp_groups can be JSON null for a user whose token had no groups.
 			OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.idp_groups) = 'array'
@@ -252,11 +269,12 @@ func (a *Accounts) LarkMentions(ctx context.Context, subs, groups []string) ([]M
 }
 
 // Mention is a person a notification names: by their Lark id in Lark, by
-// their Teams id in Teams. Either may be empty.
+// their Teams id in Teams, by their Telegram id in Telegram. Any may be empty.
 type Mention struct {
-	ID      string `json:"id"`
-	TeamsID string `json:"teamsId" gorm:"column:teams_id"`
-	Name    string `json:"name"`
+	ID         string `json:"id"`
+	TeamsID    string `json:"teamsId" gorm:"column:teams_id"`
+	TelegramID string `json:"telegramId" gorm:"column:telegram_id"`
+	Name       string `json:"name"`
 }
 
 func (a *Accounts) TouchLogin(ctx context.Context, userID int64) error {

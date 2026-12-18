@@ -354,6 +354,14 @@ func TestAPIContract(t *testing.T) {
 	expect(t, c.do("PUT", "/api/v1/settings/notify", map[string]any{"channels": []map[string]any{{"name": "ops", "kind": "teams", "url": "ftp://x", "secret": "s", "enabled": true}},
 		"rules": []map[string]any{{"name": "r", "enabled": true, "envs": []string{"staging"}, "events": []string{"release.exploded"}, "channels": []string{"nope"}}}}),
 		errcode.ValidationFailed, "channels.0.url", "channels.0.secret", "rules.0.envs", "rules.0.events", "rules.0.channels")
+	// A Telegram channel posts to the Bot API only: a token shaped like one,
+	// a chat to post to, and no URL or chat on the other kinds.
+	expect(t, c.do("PUT", "/api/v1/settings/notify", map[string]any{"channels": []map[string]any{
+		{"name": "tg", "kind": "telegram", "secret": "123:abc/../../x", "chatId": "ops", "threadId": -1, "enabled": true},
+		{"name": "tg2", "kind": "telegram", "chatId": "-100123", "enabled": true},
+		{"name": "hook", "kind": "webhook", "url": "https://hooks.example.com/x", "chatId": "-100123", "enabled": true}},
+		"rules": []map[string]any{}}),
+		errcode.ValidationFailed, "channels.0.secret", "channels.0.chatId", "channels.0.threadId", "channels.1.secret", "channels.2.chatId")
 	expect(t, c.do("PUT", "/api/v1/settings/notify", map[string]any{"channels": []map[string]any{{"name": "ops", "kind": "lark", "url": "https://open.larksuite.com/hook/x", "enabled": true}},
 		"rules": []map[string]any{{"name": "prod", "enabled": true, "envs": []string{"tier:production"}, "events": []string{"release.failed"}, "channels": []string{"ops"}}}}), errcode.OK)
 	expect(t, c.do("PUT", "/api/v1/settings/release", map[string]any{"confirmReadSeconds": 10, "confirmTtlMinutes": 10, "executeTimeoutMinutes": 15, "minSoakMinutes": 30, "multiVersionJump": 3,
@@ -383,6 +391,13 @@ func TestAPIContract(t *testing.T) {
 	json.Unmarshal(c.do("GET", "/api/v1/settings", nil).Data, &settingsView)
 	if !strings.Contains(string(settingsView["notify"]), `"url":"••••••"`) || settingsView["security"] == nil || settingsView["upstreams"] == nil {
 		t.Fatalf("settings view: %v", settingsView)
+	}
+	const tgBot = "123456:AAH-example_token_0123456789abc"
+	expect(t, c.do("PUT", "/api/v1/settings/notify", map[string]any{"channels": []map[string]any{
+		{"name": "tg", "kind": "telegram", "secret": tgBot, "chatId": "-100123", "threadId": 7, "enabled": true}}, "rules": []map[string]any{}}), errcode.OK)
+	json.Unmarshal(c.do("GET", "/api/v1/settings", nil).Data, &settingsView)
+	if v := string(settingsView["notify"]); strings.Contains(v, tgBot) || !strings.Contains(v, `"secret":"••••••"`) || !strings.Contains(v, `"chatId":"-100123"`) {
+		t.Fatalf("the bot token is shown, or the chat is not: %s", v)
 	}
 	expect(t, c.do("PUT", "/api/v1/settings/upstreams", map[string]any{"items": []map[string]any{{"name": "onprem", "kargoUrl": "kargo", "argocdUrl": "https://a"}}}),
 		errcode.ValidationFailed, "items.0.kargoUrl", "items.0.kargoToken", "items.0.argocdToken")

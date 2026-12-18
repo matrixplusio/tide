@@ -258,7 +258,7 @@ func (a *API) testNotify(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	ch := &req.Channel
-	trim(&ch.Name, &ch.URL)
+	trim(&ch.Name, &ch.URL, &ch.Secret, &ch.ChatID)
 	if prev, err := a.Settings.Notify(ctx); err == nil {
 		for _, p := range prev.Channels {
 			if p.Name == ch.Name {
@@ -687,8 +687,26 @@ func validateChannel(prefix string, ch settings.Channel, add func(*validate.Fiel
 	f := func(n string) string { return prefix + "." + n }
 	add(validate.Required(f("name"), ch.Name, "label.name"))
 	add(validate.MaxLen(f("name"), ch.Name, 32, "label.name"))
-	if ch.Kind != "lark" && ch.Kind != "teams" && ch.Kind != "webhook" {
+	if ch.Kind != "lark" && ch.Kind != "teams" && ch.Kind != "webhook" && ch.Kind != "telegram" {
 		add(validate.FieldKey(f("kind"), "s.channelKind"))
+	}
+	add(validate.MaxLen(f("secret"), ch.Secret, 256, "label.secret"))
+	if ch.Kind == "telegram" {
+		// The bot token is the credential and the address both: the request
+		// goes to the Bot API and nowhere else, so there is no URL to check.
+		switch {
+		case ch.Secret == "":
+			add(validate.FieldKey(f("secret"), "s.tgTokenRequired"))
+		case ch.Secret != settings.Masked && !settings.TelegramToken.MatchString(ch.Secret):
+			add(validate.FieldKey(f("secret"), "s.tgTokenFormat"))
+		}
+		if !settings.TelegramChat.MatchString(ch.ChatID) {
+			add(validate.FieldKey(f("chatId"), "s.tgChatFormat"))
+		}
+		if ch.ThreadID < 0 {
+			add(validate.FieldKey(f("threadId"), "s.tgThreadFormat"))
+		}
+		return
 	}
 	if ch.URL != settings.Masked {
 		add(validate.HTTPURL(f("url"), ch.URL, true, validate.AnyURL))
@@ -696,7 +714,9 @@ func validateChannel(prefix string, ch settings.Channel, add func(*validate.Fiel
 	if ch.Secret != "" && ch.Kind != "lark" {
 		add(validate.FieldKey(f("secret"), "s.secretLarkOnly"))
 	}
-	add(validate.MaxLen(f("secret"), ch.Secret, 256, "label.secret"))
+	if ch.ChatID != "" || ch.ThreadID != 0 {
+		add(validate.FieldKey(f("chatId"), "s.chatTgOnly"))
+	}
 }
 
 func validateNotify(s *settings.Notify, envs settings.Environments, add func(*validate.FieldError)) {
@@ -709,7 +729,7 @@ func validateNotify(s *settings.Notify, envs settings.Environments, add func(*va
 	channels := map[string]bool{}
 	for i := range s.Channels {
 		ch := &s.Channels[i]
-		trim(&ch.Name, &ch.URL, &ch.Secret)
+		trim(&ch.Name, &ch.URL, &ch.Secret, &ch.ChatID)
 		prefix := "channels." + strconv.Itoa(i)
 		validateChannel(prefix, *ch, add)
 		if channels[ch.Name] {

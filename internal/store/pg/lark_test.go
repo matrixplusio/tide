@@ -140,3 +140,38 @@ func TestTeamsIDSourcesAndMentions(t *testing.T) {
 		t.Errorf("mentions %+v %v, want Frank by Teams id only", got, err)
 	}
 }
+
+// A Telegram id is digits only; a person with only one is still somebody to
+// mention, and clearing it takes them off the list.
+func TestTelegramIDAndMentions(t *testing.T) {
+	s, owner := testdb.Setup(t)
+	ctx := context.Background()
+	id, _, err := s.Accounts.UpsertSSOUser(ctx, "oidc|grace", "Grace", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"@grace", "0123", "12345678901234567", "12 34"} {
+		if _, err := s.Accounts.SetTelegramID(ctx, id, bad); err == nil {
+			t.Errorf("%q was accepted as a Telegram id", bad)
+		}
+	}
+	if _, err := s.Accounts.SetTelegramID(ctx, id, "987654321"); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.Accounts.UserByID(ctx, id); u.TelegramID != "987654321" {
+		t.Errorf("telegram id %q", u.TelegramID)
+	}
+	if res := owner.Exec(`UPDATE users SET telegram_id = '@grace' WHERE id = ?`, id); res.Error == nil {
+		t.Error("the column accepted a malformed Telegram id")
+	}
+	got, err := s.Accounts.LarkMentions(ctx, []string{"oidc|grace"}, nil)
+	if err != nil || len(got) != 1 || got[0].TelegramID != "987654321" || got[0].ID != "" || got[0].TeamsID != "" {
+		t.Errorf("mentions %+v %v, want Grace by Telegram id only", got, err)
+	}
+	if _, err := s.Accounts.SetTelegramID(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Accounts.LarkMentions(ctx, []string{"oidc|grace"}, nil); len(got) != 0 {
+		t.Errorf("mentions %+v after clearing, want none", got)
+	}
+}

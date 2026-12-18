@@ -46,6 +46,7 @@ export const actionLabel: Record<string, string> = {
   'user.password': 'Password reset',
   'user.lark': 'Lark ID changed',
   'user.teams': 'Teams ID changed',
+  'user.telegram': 'Telegram ID changed',
   'user.enable': 'User enabled',
   'user.disable': 'User disabled',
   'user.sessions.revoke': 'User sessions revoked',

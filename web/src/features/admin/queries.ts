@@ -150,6 +150,9 @@ export const useSetUserLarkId = () =>
 export const useSetUserTeamsId = () =>
   useInvalidating(({ id, teamsId }: { id: number; teamsId: string }) => apiFetch<UserRow>(`/api/v1/users/${id}/teams`, { method: 'PUT', body: { teamsId } }), USER_KEYS)
 
+export const useSetUserTelegramId = () =>
+  useInvalidating(({ id, telegramId }: { id: number; telegramId: string }) => apiFetch<UserRow>(`/api/v1/users/${id}/telegram`, { method: 'PUT', body: { telegramId } }), USER_KEYS)
+
 export const useResetUserPassword = () =>
   useInvalidating(
     ({ id, ...body }: { id: number; newPassword: string; confirmPassword: string }) => apiFetch<null>(`/api/v1/users/${id}/password`, { method: 'PUT', body }),

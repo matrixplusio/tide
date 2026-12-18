@@ -1,5 +1,5 @@
 // Package notify pushes release events to chat channels (Lark / Teams group
-// bots, or a generic JSON webhook) according to per-environment rules.
+// bots, Telegram, or a generic JSON webhook) according to per-environment rules.
 // Groups only, no @mentions, so no identity mapping is needed.
 package notify
 
@@ -10,9 +10,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -136,7 +138,9 @@ func (n *Notifier) mentions(ctx context.Context, r *release.Release, event strin
 	}
 	// Each channel renders only the id it uses; a person with neither
 	// usable id is nobody to mention.
-	return slices.DeleteFunc(ms, func(m pg.Mention) bool { return !larkID.MatchString(m.ID) && !pg.TeamsIDPattern.MatchString(m.TeamsID) })
+	return slices.DeleteFunc(ms, func(m pg.Mention) bool {
+		return !larkID.MatchString(m.ID) && !pg.TeamsIDPattern.MatchString(m.TeamsID) && !pg.TelegramIDPattern.MatchString(m.TelegramID)
+	})
 }
 
 func (n *Notifier) client() *http.Client {
@@ -328,8 +332,8 @@ type Message struct {
 	// Test marks the message the "test this channel" button sends. It has
 	// no release and no build behind it, and still renders as a card.
 	Test bool
-	// Mentions are the people the message asks something of. Only Lark
-	// renders them; elsewhere they are left out.
+	// Mentions are the people the message asks something of. Lark, Teams
+	// and Telegram render them, each by its own id; a webhook leaves them out.
 	Mentions []pg.Mention
 }
 
@@ -396,19 +400,32 @@ func (n *Notifier) send(ctx context.Context, ch settings.Channel, msg Message) e
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ch.URL, bytes.NewReader(body))
+	endpoint := ch.URL
+	if ch.Kind == "telegram" {
+		if endpoint, err = TelegramEndpoint(ch.Secret); err != nil {
+			return err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("notify: cannot build the request to " + redactURL(endpoint))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := n.client().Do(req)
 	if err != nil {
+		// The error quotes the whole URL, and the path is the credential:
+		// a Lark or webhook token, the Telegram bot token. It is logged and
+		// shown on the settings page, so only scheme and host stay.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			ue.URL = redactURL(ue.URL)
+		}
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode >= 300 {
-		return &upstream.HTTPError{Method: http.MethodPost, URL: redactURL(ch.URL), Status: resp.StatusCode, Body: string(b)}
+		return &upstream.HTTPError{Method: http.MethodPost, URL: redactURL(endpoint), Status: resp.StatusCode, Body: string(b)}
 	}
 	// Lark answers HTTP 200 with a non-zero code on errors (bad signature, keyword).
 	if ch.Kind == "lark" {
@@ -418,6 +435,15 @@ func (n *Notifier) send(ctx context.Context, ch settings.Channel, msg Message) e
 		}
 		if json.Unmarshal(b, &r) == nil && r.Code != 0 {
 			return fmt.Errorf("lark: code %d: %s", r.Code, r.Msg)
+		}
+	}
+	if ch.Kind == "telegram" {
+		var r struct {
+			OK          bool   `json:"ok"`
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(b, &r) == nil && !r.OK {
+			return fmt.Errorf("telegram: %s", r.Description)
 		}
 	}
 	return nil
@@ -449,6 +475,8 @@ func payload(ch settings.Channel, msg Message, now time.Time) ([]byte, error) {
 	switch ch.Kind {
 	case "teams":
 		return json.Marshal(TeamsMessage(msg))
+	case "telegram":
+		return json.Marshal(TelegramMessage(ch, msg))
 	case "lark":
 		body := map[string]any{"msg_type": "text", "content": map[string]string{"text": msg.text()}}
 		if card := LarkCard(msg); card != nil {

@@ -33,12 +33,12 @@ import {
   useToast,
 } from '../../../components/ui'
 import { AdminToolbar } from '../AdminToolbar'
-import { useRenameUser, useResetUserPassword, useRevokeUserSessions, useSetUserDisabled, useSetUserLarkId, useSetUserTeamsId, useUser } from '../queries'
-import { larkIdSchema, teamsIdSchema, nameSchema, resetPasswordSchema, type LarkIdValues, type NameValues, type ResetPasswordValues } from '../schemas'
+import { useRenameUser, useResetUserPassword, useRevokeUserSessions, useSetUserDisabled, useSetUserLarkId, useSetUserTeamsId, useSetUserTelegramId, useUser } from '../queries'
+import { larkIdSchema, teamsIdSchema, telegramIdSchema, nameSchema, resetPasswordSchema, type LarkIdValues, type NameValues, type ResetPasswordValues } from '../schemas'
 import type { UserRow } from '../types'
 import { methodLabel, userDisplay } from './format'
 
-type Dialog = 'rename' | 'lark' | 'teams' | 'password' | 'disable' | 'signout' | null
+type Dialog = 'rename' | 'lark' | 'teams' | 'telegram' | 'password' | 'disable' | 'signout' | null
 
 export function UserDetailPage() {
   const { t } = useTranslation()
@@ -104,6 +104,9 @@ export function UserDetailPage() {
                   <span className="faint">{t('userDetail.teamsIdNone')}</span>
                 )}
               </KV>
+              <KV k={t('userDetail.telegramId')} mono>
+                {u.telegramId ? u.telegramId : <span className="faint">{t('userDetail.telegramIdNone')}</span>}
+              </KV>
               <KV k={t('userDetail.status')}>
                 <StatusDot state={u.disabled ? 'off' : 'ok'} /> {u.disabled ? t('users.disabled') : t('users.enabled')}
               </KV>
@@ -127,6 +130,9 @@ export function UserDetailPage() {
               </Button>
               <Button variant="quiet" size="small" onClick={() => setDialog('teams')}>
                 {t('userDetail.editTeamsId')}
+              </Button>
+              <Button variant="quiet" size="small" onClick={() => setDialog('telegram')}>
+                {t('userDetail.editTelegramId')}
               </Button>
               <Button variant="quiet" size="small" disabled={sessionCount === 0} onClick={() => setDialog('signout')}>
                 {t('userDetail.signOutAll')}
@@ -189,8 +195,9 @@ export function UserDetailPage() {
       </Page>
 
       {u && dialog === 'rename' && <RenameModal user={u} onClose={close} />}
-      {u && dialog === 'lark' && <LarkIdModal user={u} onClose={close} />}
-      {u && dialog === 'teams' && <LarkIdModal user={u} onClose={close} teams />}
+      {u && dialog === 'lark' && <LarkIdModal user={u} onClose={close} kind="lark" />}
+      {u && dialog === 'teams' && <LarkIdModal user={u} onClose={close} kind="teams" />}
+      {u && dialog === 'telegram' && <LarkIdModal user={u} onClose={close} kind="telegram" />}
       {u && dialog === 'password' && <ResetPasswordModal user={u} onClose={close} />}
       {u && dialog === 'disable' && (
         <ConfirmModal
@@ -331,40 +338,53 @@ function ResetPasswordModal({ user, onClose }: { user: UserRow; onClose: () => v
   )
 }
 
-// One dialog for both ids a notification mentions a person by: the Lark
-// user_id, or (teams) the Microsoft Entra object id. The field is called
-// larkId in the form either way; only the label, the check and the endpoint
-// differ.
-function LarkIdModal({ user, onClose, teams = false }: { user: UserRow; onClose: () => void; teams?: boolean }) {
+type IdKind = 'lark' | 'teams' | 'telegram'
+
+// What differs between the ids: the label keys, the check, where it is saved.
+const ID_KINDS = {
+  lark: { schema: larkIdSchema, field: 'larkId', label: 'userDetail.larkId', hint: 'userDetail.larkIdHint', title: 'userDetail.editLarkIdTitle', saved: 'userDetail.larkIdSaved' },
+  teams: { schema: teamsIdSchema, field: 'teamsId', label: 'userDetail.teamsId', hint: 'userDetail.teamsIdHint', title: 'userDetail.editTeamsIdTitle', saved: 'userDetail.teamsIdSaved' },
+  telegram: { schema: telegramIdSchema, field: 'telegramId', label: 'userDetail.telegramId', hint: 'userDetail.telegramIdHint', title: 'userDetail.editTelegramIdTitle', saved: 'userDetail.telegramIdSaved' },
+} as const
+
+// One dialog for every id a notification mentions a person by: the Lark
+// user_id, the Microsoft Entra object id for Teams, the numeric Telegram user
+// id. The field is called larkId in the form either way; only the label, the
+// check and the endpoint differ.
+function LarkIdModal({ user, onClose, kind }: { user: UserRow; onClose: () => void; kind: IdKind }) {
   const { t } = useTranslation()
   const toast = useToast()
   const saveLark = useSetUserLarkId()
   const saveTeams = useSetUserTeamsId()
+  const saveTelegram = useSetUserTelegramId()
   const [formError, setFormError] = useState<unknown>(null)
+  const k = ID_KINDS[kind]
   const form = useForm<LarkIdValues>({
-    resolver: zodResolver(teams ? teamsIdSchema : larkIdSchema),
+    resolver: zodResolver(k.schema),
     mode: 'onTouched',
-    defaultValues: { larkId: (teams ? user.teamsId : user.larkId) ?? '' },
+    defaultValues: { larkId: user[k.field] ?? '' },
   })
   const { register, handleSubmit, formState } = form
 
   const onSubmit = handleSubmit(async (v) => {
     setFormError(null)
     try {
-      if (teams) await saveTeams.mutateAsync({ id: user.id, teamsId: v.larkId.trim() })
-      else await saveLark.mutateAsync({ id: user.id, larkId: v.larkId.trim() })
-      toast.success(t(teams ? 'userDetail.teamsIdSaved' : 'userDetail.larkIdSaved'))
+      const id = v.larkId.trim()
+      if (kind === 'teams') await saveTeams.mutateAsync({ id: user.id, teamsId: id })
+      else if (kind === 'telegram') await saveTelegram.mutateAsync({ id: user.id, telegramId: id })
+      else await saveLark.mutateAsync({ id: user.id, larkId: id })
+      toast.success(t(k.saved))
       onClose()
     } catch (e) {
-      setFormError(applyServerError(form, e, { mapField: (f) => (f === 'teamsId' ? 'larkId' : f) }))
+      setFormError(applyServerError(form, e, { mapField: (f) => (f === k.field ? 'larkId' : f) }))
     }
   }, () => setFormError(null))
 
   return (
-    <Modal title={t(teams ? 'userDetail.editTeamsIdTitle' : 'userDetail.editLarkIdTitle', { who: userDisplay(user) })} onClose={onClose} closeOnEsc={!formState.isSubmitting} width={460}>
+    <Modal title={t(k.title, { who: userDisplay(user) })} onClose={onClose} closeOnEsc={!formState.isSubmitting} width={460}>
       <Form onSubmit={onSubmit}>
         <Group form>
-          <FormField label={t(teams ? 'userDetail.teamsId' : 'userDetail.larkId')} error={formState.errors.larkId?.message} hint={t(teams ? 'userDetail.teamsIdHint' : 'userDetail.larkIdHint')}>
+          <FormField label={t(k.label)} error={formState.errors.larkId?.message} hint={t(k.hint)}>
             {(p) => <Input {...p} {...register('larkId')} mono autoComplete="off" spellCheck={false} data-autofocus />}
           </FormField>
         </Group>

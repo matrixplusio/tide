@@ -14,6 +14,7 @@ const kinds = [
   ['lark', 'notifyForm.kindLark'],
   ['teams', 'Teams'],
   ['webhook', 'notifyForm.kindWebhook'],
+  ['telegram', 'Telegram'],
 ] as const
 
 const EVENT_LABELS: Record<NotifyEvent, string> = {
@@ -34,18 +35,21 @@ const EVENT_LABELS: Record<NotifyEvent, string> = {
 type ChannelValues = NotifyValues['channels'][number]
 
 function toChannel(c: ChannelValues): Channel {
+  const telegram = c.kind === 'telegram'
   return {
     name: c.name.trim(),
     kind: c.kind,
-    url: c.url === MASK ? MASK : c.url.trim(),
+    // A Telegram channel posts to the Bot API; the chat fields belong to it alone.
+    url: telegram ? '' : c.url === MASK ? MASK : c.url.trim(),
     secret: c.secret === MASK ? MASK : c.secret.trim(),
+    ...(telegram ? { chatId: c.chatId.trim(), ...(c.threadId.trim() ? { threadId: Number(c.threadId.trim()) } : {}) } : {}),
     enabled: c.enabled,
   }
 }
 
 function toValues(n: Notify | null | undefined): NotifyValues {
   return {
-    channels: (n?.channels ?? []).map((c) => ({ name: c.name, kind: c.kind, url: c.url, secret: c.secret ?? '', enabled: c.enabled })),
+    channels: (n?.channels ?? []).map((c) => ({ name: c.name, kind: c.kind, url: c.url, secret: c.secret ?? '', chatId: c.chatId ?? '', threadId: c.threadId ? String(c.threadId) : '', enabled: c.enabled })),
     rules: (n?.rules ?? []).map((r) => ({
       name: r.name,
       enabled: r.enabled,
@@ -107,11 +111,11 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
       if (c.name.trim() === '') setError(`channels.${i}.name`, { type: 'manual', message: t('notifyForm.nameRequired') }, { shouldFocus: true })
       for (const issue of parsed.success ? [] : parsed.error.issues) {
         const key = issue.path[0]
-        if (key === 'url' || key === 'secret') setError(`channels.${i}.${key}`, { type: 'manual', message: issue.message }, { shouldFocus: true })
+        if (key === 'url' || key === 'secret' || key === 'chatId' || key === 'threadId') setError(`channels.${i}.${key}`, { type: 'manual', message: issue.message }, { shouldFocus: true })
       }
       return
     }
-    clearErrors([`channels.${i}.url`, `channels.${i}.secret`])
+    clearErrors([`channels.${i}.url`, `channels.${i}.secret`, `channels.${i}.chatId`, `channels.${i}.threadId`])
     setTesting(i)
     try {
       await test.mutateAsync(toChannel(c))
@@ -136,6 +140,7 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
       {channels.fields.map((f, i) => {
         const e = errors.channels?.[i]
         const label = watch(`channels.${i}.name`) || t('notifyForm.channelNth', { n: i + 1 })
+        const telegram = watch(`channels.${i}.kind`) === 'telegram'
         return (
           <div key={f.id}>
             <GroupHeader
@@ -159,12 +164,28 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
               <FormField label={t('notifyForm.kind')} error={e?.kind?.message} required>
                 {(p) => <Select {...p} {...register(`channels.${i}.kind`)} options={kinds.map(([v, k]) => [v, t(k)] as const)} />}
               </FormField>
-              <FormField label={t('notifyForm.url')} error={e?.url?.message} required hint={f.url === MASK ? t('notifyForm.urlKept', { mask: MASK }) : undefined}>
-                {(p) => <PasswordInput {...p} {...register(`channels.${i}.url`)} className="mono" autoComplete="off" placeholder="https://open.larksuite.com/open-apis/bot/v2/hook/…" />}
-              </FormField>
-              <FormField label={t('notifyForm.secret')} error={e?.secret?.message} hint={f.secret === MASK ? t('notifyForm.secretKept', { mask: MASK }) : t('notifyForm.optional')}>
-                {(p) => <PasswordInput {...p} {...register(`channels.${i}.secret`)} className="mono" autoComplete="off" />}
-              </FormField>
+              {telegram ? (
+                <>
+                  <FormField label={t('notifyForm.botToken')} error={e?.secret?.message} required hint={f.secret === MASK ? t('notifyForm.secretKept', { mask: MASK }) : t('notifyForm.botTokenHint')}>
+                    {(p) => <PasswordInput {...p} {...register(`channels.${i}.secret`)} className="mono" autoComplete="off" />}
+                  </FormField>
+                  <FormField label={t('notifyForm.chatId')} error={e?.chatId?.message} required hint={t('notifyForm.chatIdHint')}>
+                    {(p) => <Input {...p} {...register(`channels.${i}.chatId`)} mono autoComplete="off" spellCheck={false} placeholder="-1001234567890" />}
+                  </FormField>
+                  <FormField label={t('notifyForm.threadId')} error={e?.threadId?.message} hint={t('notifyForm.threadIdHint')}>
+                    {(p) => <Input {...p} {...register(`channels.${i}.threadId`)} mono autoComplete="off" inputMode="numeric" />}
+                  </FormField>
+                </>
+              ) : (
+                <>
+                  <FormField label={t('notifyForm.url')} error={e?.url?.message} required hint={f.url === MASK ? t('notifyForm.urlKept', { mask: MASK }) : undefined}>
+                    {(p) => <PasswordInput {...p} {...register(`channels.${i}.url`)} className="mono" autoComplete="off" placeholder="https://open.larksuite.com/open-apis/bot/v2/hook/…" />}
+                  </FormField>
+                  <FormField label={t('notifyForm.secret')} error={e?.secret?.message} hint={f.secret === MASK ? t('notifyForm.secretKept', { mask: MASK }) : t('notifyForm.optional')}>
+                    {(p) => <PasswordInput {...p} {...register(`channels.${i}.secret`)} className="mono" autoComplete="off" />}
+                  </FormField>
+                </>
+              )}
               <FormField label={t('notifyForm.status')} plainLabel>
                 {(p) => <Checkbox id={p.id} {...register(`channels.${i}.enabled`)} label={t('notifyForm.enabled')} />}
               </FormField>
@@ -173,7 +194,7 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
         )
       })}
       <ButtonRow>
-        <Button variant="quiet" onClick={() => channels.append({ name: '', kind: 'lark', url: '', secret: '', enabled: true })}>
+        <Button variant="quiet" onClick={() => channels.append({ name: '', kind: 'lark', url: '', secret: '', chatId: '', threadId: '', enabled: true })}>
           {t('notifyForm.addChannel')}
         </Button>
       </ButtonRow>

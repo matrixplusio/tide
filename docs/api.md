@@ -136,6 +136,8 @@ SSO 登录时，Tide 从 ID Token 的 `groupsClaim` 字段（默认 `groups`）�
 
 Teams 渠道发 Adaptive Card（`{"type":"message","attachments":[{"contentType":"application/vnd.microsoft.card.adaptive","content":…}]}`），传入 Webhook 和 Power Automate 工作流都接收这个格式，内容与飞书卡片一致。Teams 艾特用 Microsoft Entra 用户 Object ID：卡片文字里写 `<at>名字</at>`，`msteams.entities` 里给出 `mentioned.id`；艾特对象和规则开关与飞书相同。用户的 Teams ID 来源同飞书 ID：SSO 设置 `teamsIdClaim`（如 `entra_oid`），或 `PUT /api/v1/users/:user/teams` `{ teamsId }` 手填（权限 users.manage，审计 `user.teams`），只接受 36 位 GUID。`User` 多 `teamsId?`、`teamsIdSource?`。卡片超过 26 KB 时从末尾截掉明细行并注明省略了几行（Teams 上限 28 KB）。点渠道的「测试」时，测试卡片会艾特点测试的人（有飞书 ID 时），用来确认这个渠道能艾特到人。
 
+Telegram 渠道调用 `sendMessage`，`parse_mode` 为 `HTML`，内容与飞书卡片一致，所有取自发布单、构建和用户的值都做 HTML 转义；有 `baseUrl` 时带一个跳回发布单的按钮，关掉链接预览，超过 4000 字从末尾截掉明细行。Telegram 艾特用数字用户 ID（`<a href="tg://user?id=…">名字</a>`），艾特对象和规则开关与飞书相同。用户的 Telegram ID 只能由管理员用 `PUT /api/v1/users/:user/telegram` `{ telegramId }` 设置（权限 users.manage，审计 `user.telegram`），只接受 `^[1-9][0-9]{0,15}$`，空字符串为清除。`User` 多 `telegramId?`。发送失败的错误信息里，地址只保留协议和主机（Token 在路径里）。
+
 ### `GET /api/v1/setup/state`
 → `{ initialized: bool, tokenVerified: bool, passwordPolicy: PasswordPolicy }`
 已初始化后所有 setup 接口返回 1004。
@@ -626,7 +628,7 @@ POST `{ id, name, description, permissions }`；PUT `{ name, description, permis
 - `Upstream = { name, kargoUrl, kargoToken🔒, argocdUrl, argocdToken🔒, registryUrl, registryUser, registryToken🔒, insecureTls, grafanaUrl? }`
 - `Environment = { name, displayName, tier: Tier, description, upstream, promotesFrom, ci }`：`name` 规则 `^[a-z][a-z0-9-]{0,31}$`；`displayName` ≤ 32；`description` ≤ 200；`upstream` 可为空（未接入），非空时必须存在；`promotesFrom` 可为空，非空时必须是排在它前面的环境（跨站点验证来源，见候选制品 `gate`）；`ci` ∈ `off`（默认，拒绝 CI 调用）/ `notify`（只让 Kargo 立即去发现新镜像，找到后上报记为 `ready`，不建单；发布策略的 Jira、原因、封版不适用）/ `approve`（建单等人确认）/ `auto`（直接发布，该环境若配了审批规则仍走审批）。
 - `Dimension = { key, name, label, values: { value, name }[] }`：`key` 规则 `^[a-z][a-z0-9-]{0,31}$`（不能是 `q`、`domain`），`name` ≤ 16，`label` 为合法 Kubernetes label 键且各维度不重复，最多 5 个维度、每个 50 个取值。
-- `Channel = { name, kind: "lark" | "teams" | "webhook", url🔒, secret🔒, enabled }`：`name` ≤ 32 唯一。
+- `Channel = { name, kind: "lark" | "teams" | "webhook" | "telegram", url🔒, secret🔒, chatId?, threadId?, enabled }`：`name` ≤ 32 唯一。`telegram` 不填 `url`，固定发往 Telegram Bot API：`secret` 为机器人 Token（必填，形如 `123456:ABC-xyz`），`chatId` 为数字（群组为负数）或 `@频道名`，`threadId` 为开了话题的群里的话题 ID（可省）；其余类型不能填 `chatId`、`threadId`。
 - `NotifyRule = { name, enabled, noMention?, envs: string[], events: ("release.pending" | "release.approval_requested" | "release.awaiting_switch" | "release.started" | "release.succeeded" | "release.failed" | "release.rejected" | "release.cancelled")[], channels: string[] }`（`release.pending`：CI 建了一张待确认的单；`release.awaiting_switch`：蓝绿或金丝雀在等发起人决定）。构建类事件另有 `build.failed`、`build.warning`、`build.stranded`、`build.ready`；`build.ready` 是 `ci=notify` 的环境里新版本已就绪，默认没有规则订阅
 - `Security = { sessionTtlMinutes, loginWindowMinutes, captchaAfterUserFailures, captchaAfterIpFailures, lockAfterUserFailures, lockAfterIpFailures, localLoginAdminsOnly }`
 - `ApprovalPolicy = { name, envs: string[], projects: string[], types: string[], approvers: string[], mode: "any" | "all" | "count", minApprovals, timeoutMinutes }`（`all` 只能指定 `user:`；`timeoutMinutes` 10–1440；`projects`、`types` 规则同授权范围，空表示不限）

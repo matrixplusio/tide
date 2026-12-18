@@ -173,6 +173,29 @@ func (a *API) setUserTeamsID(c *gin.Context) {
 	respond.OK(c, u)
 }
 
+type telegramIDReq struct {
+	TelegramID string `json:"telegramId"`
+}
+
+func (a *API) setUserTelegramID(c *gin.Context) {
+	id, err := userParam(c)
+	if err != nil {
+		respond.Fail(c, err)
+		return
+	}
+	var req telegramIDReq
+	if err := bindJSON(c, &req); err != nil {
+		respond.Fail(c, err)
+		return
+	}
+	u, err := a.Auth.SetTelegramID(c.Request.Context(), currentUser(c), id, req.TelegramID)
+	if err != nil {
+		respond.Fail(c, err)
+		return
+	}
+	respond.OK(c, u)
+}
+
 type resetPasswordReq struct {
 	NewPassword     string `json:"newPassword" binding:"required" label:"newPassword"`
 	ConfirmPassword string `json:"confirmPassword" binding:"required" label:"confirmPassword"`

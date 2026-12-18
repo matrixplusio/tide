@@ -84,6 +84,11 @@ export type LarkIdValues = z.infer<typeof larkIdSchema>
 export const teamsIdSchema = z.object({
   larkId: z.string().trim().refine((v) => v === '' || /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v), { message: i18n.t('av.teamsId') }),
 })
+// A numeric Telegram user id, as the server checks it: it goes into the
+// message markup as a tg:// link.
+export const telegramIdSchema = z.object({
+  larkId: z.string().trim().refine((v) => v === '' || /^[1-9][0-9]{0,15}$/.test(v), { message: i18n.t('av.telegramId') }),
+})
 export type NameValues = z.infer<typeof nameSchema>
 
 export const groupNameMsg = () => i18n.t('av.groupName')
@@ -436,7 +441,7 @@ export type ReleasePolicyValues = z.infer<typeof releasePolicySchema>
 
 // ---- notify (§6) --------------------------------------------------------------
 
-export const CHANNEL_KINDS = ['lark', 'teams', 'webhook'] as const
+export const CHANNEL_KINDS = ['lark', 'teams', 'webhook', 'telegram'] as const
 export const NOTIFY_EVENTS = ['release.approval_requested', 'release.awaiting_switch', 'release.started', 'release.succeeded', 'release.failed', 'release.rejected', 'release.cancelled', 'build.failed', 'build.warning', 'build.stranded', 'build.ready'] as const
 
 /**
@@ -454,13 +459,30 @@ export function servicesIssue(s: string): string | null {
   return bad.length === 0 ? null : i18n.t('av.badServicePattern', { patterns: bad.join(', ') })
 }
 
+// The server's checks for a Telegram channel: the bot token becomes part of
+// the request path, the chat id says where to post.
+const TG_TOKEN = /^[0-9]{1,20}:[A-Za-z0-9_-]{20,64}$/
+const TG_CHAT = /^(-?[1-9][0-9]{0,19}|@[A-Za-z][A-Za-z0-9_]{4,31})$/
+
 export const channelSchema = z.object({
   name: z.string(),
   kind: z.enum(CHANNEL_KINDS),
-  url: z.string().superRefine((v, ctx) => addIssue(ctx, [], v === MASK ? null : validateHttpUrl(v))),
+  // A Telegram channel has no address of its own; checked below for the rest.
+  url: z.string(),
   secret: z.string(),
+  chatId: z.string(),
+  threadId: z.string(),
   enabled: z.boolean(),
 }).superRefine((c, ctx) => {
+  if (c.kind === 'telegram') {
+    const token = c.secret.trim()
+    if (token === '') addIssue(ctx, ['secret'], i18n.t('av.tgTokenRequired'))
+    else if (token !== MASK && !TG_TOKEN.test(token)) addIssue(ctx, ['secret'], i18n.t('av.tgToken'))
+    if (!TG_CHAT.test(c.chatId.trim())) addIssue(ctx, ['chatId'], i18n.t('av.tgChat'))
+    if (c.threadId.trim() !== '' && !/^[1-9][0-9]{0,15}$/.test(c.threadId.trim())) addIssue(ctx, ['threadId'], i18n.t('av.tgThread'))
+    return
+  }
+  addIssue(ctx, ['url'], c.url === MASK ? null : validateHttpUrl(c.url))
   if (c.secret === MASK || c.secret.trim() === '') return
   if (c.kind !== 'lark') return addIssue(ctx, ['secret'], i18n.t('av.secretLarkOnly'))
   if (codePointLength(c.secret.trim()) > 256) addIssue(ctx, ['secret'], msg.tooLong(256))

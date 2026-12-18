@@ -73,10 +73,26 @@ describe('release policy cross-field', () => {
 describe('notify', () => {
   it('rules must point at existing channels and pick events', () => {
     const r = notifySchema.safeParse({
-      channels: [{ name: 'ops', kind: 'lark', url: 'https://example.com/hook', secret: '', enabled: true }],
+      channels: [{ name: 'ops', kind: 'lark', url: 'https://example.com/hook', secret: '', chatId: '', threadId: '', enabled: true }],
       rules: [{ name: 'prod', enabled: true, envs: ['*'], events: [], services: '', channels: ['dev'], mention: true }],
     })
     expect(issues(r)).toEqual({ 'rules.0.events': '请至少选择一个事件', 'rules.0.channels': '渠道 dev 不存在' })
+  })
+
+  // A Telegram channel has no address: it needs a token shaped like one and
+  // a chat to post to, and the topic is optional.
+  it('checks a Telegram channel by its own fields', () => {
+    const tg = { name: 'tg', kind: 'telegram', url: '', enabled: true }
+    expect(issues(notifySchema.safeParse({ channels: [{ ...tg, secret: '', chatId: 'ops', threadId: '0' }], rules: [] }))).toEqual({
+      'channels.0.secret': '请填写机器人 Token',
+      'channels.0.chatId': '群 ID 应为数字（群组以 - 开头）或 @频道名',
+      'channels.0.threadId': '话题 ID 应为正整数，不用话题就留空',
+    })
+    expect(issues(notifySchema.safeParse({ channels: [{ ...tg, secret: '1:abc/../x', chatId: '-100123', threadId: '' }], rules: [] }))).toEqual({
+      'channels.0.secret': 'Token 格式不对，应为 BotFather 给的「数字:字母串」',
+    })
+    expect(notifySchema.safeParse({ channels: [{ ...tg, secret: '123456:' + 'AAH-example_token_0123456789abc', chatId: '@acme_ops', threadId: '7' }], rules: [] }).success).toBe(true)
+    expect(notifySchema.safeParse({ channels: [{ ...tg, secret: '••••••', chatId: '-100123', threadId: '' }], rules: [] }).success).toBe(true)
   })
 
   // The filter is typed as one line and sent as a list, so blank has to keep

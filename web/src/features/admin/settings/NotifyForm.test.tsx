@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { ToastProvider } from '../../../components/ui'
@@ -34,5 +35,18 @@ describe('NotifyForm', () => {
     const labels = [...select.options].map((o) => o.text)
     expect(labels.some((l) => l.startsWith('notifyForm.'))).toBe(false)
     expect(labels).toContain('Teams')
+    expect(labels).toContain('Telegram')
+  })
+
+  // A Telegram channel posts to the Bot API: it asks for a token and a chat,
+  // not for an address.
+  it('asks a Telegram channel for its token and chat instead of an address', async () => {
+    show(oneChannel)
+    expect(screen.getByLabelText(/^地址/)).toBeTruthy()
+    await userEvent.selectOptions(screen.getByLabelText(/类型/), 'telegram')
+    expect(screen.queryByLabelText(/^地址/)).toBeNull()
+    expect(screen.getByLabelText(/机器人 Token/)).toBeTruthy()
+    expect(screen.getByLabelText(/群 ID/)).toBeTruthy()
+    expect(screen.getByLabelText(/话题 ID/)).toBeTruthy()
   })
 })

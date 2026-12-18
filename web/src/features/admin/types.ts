@@ -19,6 +19,7 @@ export interface UserRow {
   /** Microsoft Entra object id Teams cards mention this user by. */
   teamsId?: string
   teamsIdSource?: 'sso' | 'manual'
+  telegramId?: string
   lastLoginAt?: string
   createdAt: string
 }
@@ -99,7 +100,7 @@ export interface Environment {
 export const CI_MODES = ['off', 'notify', 'approve', 'auto'] as const
 export type CIMode = (typeof CI_MODES)[number]
 
-export type ChannelKind = 'lark' | 'teams' | 'webhook'
+export type ChannelKind = 'lark' | 'teams' | 'webhook' | 'telegram'
 export type NotifyEvent = 'release.pending' | 'release.approval_requested' | 'release.awaiting_switch' | 'release.started' | 'release.succeeded' | 'release.failed' | 'release.rejected' | 'release.cancelled' | 'build.failed' | 'build.warning' | 'build.stranded' | 'build.ready'
 
 export interface Channel {
@@ -107,6 +108,9 @@ export interface Channel {
   kind: ChannelKind
   url: string
   secret: string
+  // telegram only: where to post, and optionally the forum topic in it
+  chatId?: string
+  threadId?: number
   enabled: boolean
 }
 

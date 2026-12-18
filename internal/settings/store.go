@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -503,12 +504,27 @@ type Notify struct {
 }
 
 type Channel struct {
-	Name    string `json:"name"`
-	Kind    string `json:"kind"` // lark / teams / webhook
-	URL     string `json:"url" secret:"true"`
-	Secret  string `json:"secret" secret:"true"` // lark signing secret, optional
-	Enabled bool   `json:"enabled"`
+	Name string `json:"name"`
+	Kind string `json:"kind"` // lark / teams / webhook / telegram
+	// URL is where lark, teams and webhook channels post. A telegram channel
+	// has none: it always posts to the Bot API.
+	URL string `json:"url" secret:"true"`
+	// Secret is the Lark signing secret (optional) or the Telegram bot
+	// token (required).
+	Secret string `json:"secret" secret:"true"`
+	// ChatID and ThreadID say where a telegram channel posts: a numeric
+	// chat id or @channelname, and optionally a forum topic in it.
+	ChatID   string `json:"chatId,omitempty"`
+	ThreadID int64  `json:"threadId,omitempty"`
+	Enabled  bool   `json:"enabled"`
 }
+
+// TelegramToken is a bot token as BotFather issues it. Checked because it
+// becomes part of the request path: nothing else may.
+var TelegramToken = regexp.MustCompile(`^[0-9]{1,20}:[A-Za-z0-9_-]{20,64}$`)
+
+// TelegramChat is a numeric chat id (negative for groups) or @channelname.
+var TelegramChat = regexp.MustCompile(`^(-?[1-9][0-9]{0,19}|@[A-Za-z][A-Za-z0-9_]{4,31})$`)
 
 type NotifyRule struct {
 	Name     string   `json:"name"`

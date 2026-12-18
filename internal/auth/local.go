@@ -336,6 +336,30 @@ func (s *Service) SetTeamsID(ctx context.Context, actor *User, userID int64, tea
 	return s.PG.Accounts.UserByID(ctx, u.ID)
 }
 
+// SetTelegramID sets or clears the numeric Telegram user id Telegram
+// messages mention a user by. No SSO token carries one, so this is the only
+// way it is set.
+func (s *Service) SetTelegramID(ctx context.Context, actor *User, userID int64, telegramID string) (*pg.User, error) {
+	u, err := s.target(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	telegramID = strings.TrimSpace(telegramID)
+	if telegramID != "" && !pg.TelegramIDPattern.MatchString(telegramID) {
+		return nil, validate.Collect(validate.FieldKey("telegramId", "s.telegramIdFormat"))
+	}
+	err = s.PG.Tx(ctx, func(tx *pg.Store) error {
+		if _, err := tx.Accounts.SetTelegramID(ctx, u.ID, telegramID); err != nil {
+			return err
+		}
+		return tx.Audit.Write(ctx, actor.Actor(), "user.telegram", u.Sub, "", map[string]any{"before": u.TelegramID, "after": telegramID})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.PG.Accounts.UserByID(ctx, u.ID)
+}
+
 func (s *Service) CreateUser(ctx context.Context, admin *User, username, name, password string) (*pg.User, error) {
 	var id int64
 	err := s.PG.Tx(ctx, func(tx *pg.Store) error {
