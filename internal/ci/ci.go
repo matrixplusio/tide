@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -56,6 +57,9 @@ type Service struct {
 	// when that last happened.
 	DiscoverEvery time.Duration
 	discovered    atomic.Int64
+	// waiting is the build each env/service is held on, so the warning
+	// that says so is given once per build rather than every pass.
+	waiting sync.Map
 }
 
 func (s *Service) wait() time.Duration {
@@ -301,9 +305,7 @@ func (s *Service) Run(ctx context.Context) {
 		// in somebody's request. Before the pass, so a build found now is
 		// released in it.
 		if s.Hub != nil && s.discoverDue(time.Now()) {
-			dctx, cancel := context.WithTimeout(ctx, discoverLimit)
-			s.discover(dctx)
-			cancel()
+			s.discover(ctx)
 		}
 		s.Process(ctx)
 	})

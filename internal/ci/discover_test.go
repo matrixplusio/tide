@@ -2,6 +2,7 @@ package ci
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,16 +29,16 @@ func TestPickTakesTheNewestUnseenBuild(t *testing.T) {
 	mark := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	stale := cand(digestC, mark.Add(time.Hour))
 	stale.Stale = "registry.example.com/acme/old"
-	got, ok := pick([]plan.Candidate{cand(digestA, mark.Add(-time.Minute)), cand(digestB, mark), stale}, mark, nil, false)
+	got, ok := pick([]plan.Candidate{cand(digestA, mark.Add(-time.Minute)), cand(digestB, mark), stale}, mark, nil, live{})
 	if ok != pickNew || got.Digest != digestB {
 		t.Errorf("got %+v %v, want the one made at the mark", got, ok)
 	}
-	if _, ok := pick([]plan.Candidate{cand(digestB, mark)}, mark, []string{digestB}, false); ok != pickNone {
+	if _, ok := pick([]plan.Candidate{cand(digestB, mark)}, mark, []string{digestB}, live{}); ok != pickNone {
 		t.Error("freight seen at the mark came back as new")
 	}
 	running := cand(digestB, mark.Add(time.Minute))
 	running.Current = true
-	if _, ok := pick([]plan.Candidate{running}, mark, nil, true); ok != pickNone {
+	if _, ok := pick([]plan.Candidate{running}, mark, nil, live{runs: true}); ok != pickNone {
 		t.Error("what runs was reported as a new build")
 	}
 }
@@ -52,7 +53,7 @@ func TestPickDoesNotRollBack(t *testing.T) {
 	running.Current, running.BuiltAt = true, &now
 	older := cand(digestA, mark.Add(time.Second))
 	older.BuiltAt = &old
-	if got, ok := pick([]plan.Candidate{running, older}, mark, nil, true); ok != pickNone {
+	if got, ok := pick([]plan.Candidate{running, older}, mark, nil, live{runs: true}); ok != pickNone {
 		t.Errorf("reported %s, which is what runs or older than it", got.Digest)
 	}
 	// The newest is not what runs, but was built before it.
@@ -60,7 +61,7 @@ func TestPickDoesNotRollBack(t *testing.T) {
 	running.Current = true
 	newer := mark.Add(time.Minute)
 	older.CreatedAt = &newer
-	if _, ok := pick([]plan.Candidate{running, older}, mark.Add(time.Second), nil, true); ok != pickNone {
+	if _, ok := pick([]plan.Candidate{running, older}, mark.Add(time.Second), nil, live{runs: true}); ok != pickNone {
 		t.Error("an image built before the running one was reported")
 	}
 }
@@ -74,21 +75,49 @@ func TestPickWaitsWhenItCannotTellOlderFromNewer(t *testing.T) {
 	running := cand(digestA, mark)
 	running.Current, running.BuiltAt = true, &built
 	next := cand(digestB, mark.Add(time.Minute))
-	if _, got := pick([]plan.Candidate{running, next}, mark, nil, true); got != pickUnsure {
+	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{runs: true}); got != pickUnsure {
 		t.Errorf("new build of unknown age: got %v, want to wait", got)
 	}
 	next.BuiltAt, running.BuiltAt = &mark, nil
-	if _, got := pick([]plan.Candidate{running, next}, mark, nil, true); got != pickUnsure {
+	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{runs: true}); got != pickUnsure {
 		t.Errorf("running build of unknown age: got %v, want to wait", got)
 	}
 	// Something runs but its freight is gone: its age is unknown too.
-	if _, got := pick([]plan.Candidate{next}, mark, nil, true); got != pickUnsure {
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true}); got != pickUnsure {
 		t.Errorf("running freight not listed: got %v, want to wait", got)
 	}
 	// Nothing runs yet: there is nothing to roll back.
 	next.BuiltAt = nil
-	if _, got := pick([]plan.Candidate{next}, mark, nil, false); got != pickNew {
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{}); got != pickNew {
 		t.Errorf("nothing runs: got %v, want it reported", got)
+	}
+}
+
+// What Argo CD shows running stands in when Kargo's freight cannot say:
+// the stage's freight is gone, or its image no longer inspects. And a stage
+// Tide could not read is not taken for an empty one.
+func TestPickFallsBackToWhatRuns(t *testing.T) {
+	mark := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	built, older, newer := mark.Add(-time.Hour), mark.Add(-48*time.Hour), mark
+	next := cand(digestB, mark.Add(time.Minute))
+	next.BuiltAt = &older
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true, digest: digestA, builtAt: &built}); got != pickNone {
+		t.Errorf("older than what Argo CD shows running: got %v", got)
+	}
+	next.BuiltAt = &newer
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true, digest: digestA, builtAt: &built}); got != pickNew {
+		t.Errorf("newer than what Argo CD shows running: got %v", got)
+	}
+	running := cand(digestA, mark)
+	running.Current = true
+	if _, got := pick([]plan.Candidate{running, next}, mark, nil, live{runs: true, digest: digestA, builtAt: &built}); got != pickNew {
+		t.Errorf("running freight without a build time, Argo CD's used: got %v", got)
+	}
+	if _, got := pick([]plan.Candidate{next}, mark, nil, live{runs: true, digest: digestB}); got != pickNone {
+		t.Errorf("what Argo CD shows running was reported: got %v", got)
+	}
+	if got := liveOf(&catalog.Deployment{Digest: digestA}); !got.runs {
+		t.Error("a stage with no freight read but an image running counts as running nothing")
 	}
 }
 
@@ -98,8 +127,39 @@ func TestPickComparesWholeSeconds(t *testing.T) {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 123456789, time.UTC)
 	cands := []plan.Candidate{cand(digestA, at)}
 	newest, seen := latest(cands)
-	if _, got := pick(cands, newest.Truncate(time.Microsecond), seen, false); got != pickNone {
+	if _, got := pick(cands, newest.Truncate(time.Microsecond), seen, live{}); got != pickNone {
 		t.Errorf("the freight seen at the mark came back as new: %v", got)
+	}
+}
+
+// An upstream that runs out of time is left for the next pass; the others
+// are still looked at, and a stopped pass stops.
+func TestSweepSkipsASlowUpstreamOnly(t *testing.T) {
+	job := func(upstream, svc string) discoverJob {
+		return discoverJob{env: "dev", d: &catalog.Deployment{Upstream: upstream, Service: svc}}
+	}
+	jobs := []discoverJob{job("stuck", "a"), job("stuck", "b"), job("fine", "c"), job("stuck", "d"), job("fine", "e")}
+	var ran []string
+	sweep(context.Background(), jobs, 20*time.Millisecond, func(ctx context.Context, j discoverJob) error {
+		ran = append(ran, j.d.Service)
+		if j.d.Upstream == "stuck" {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})
+	if strings.Join(ran, ",") != "a,c,e" {
+		t.Errorf("ran %v, want the stuck upstream tried once and the rest done", ran)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ran = nil
+	sweep(ctx, jobs, time.Second, func(context.Context, discoverJob) error {
+		ran = append(ran, "x")
+		cancel()
+		return nil
+	})
+	if len(ran) != 1 {
+		t.Errorf("went on %d times after the pass was stopped", len(ran)-1)
 	}
 }
 
@@ -147,14 +207,14 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	t0 := time.Now().Add(-time.Hour)
 	labels := func(plan.Candidate) map[string]string { return map[string]string{LabelActor: "alice"} }
 
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels, false); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestA)); err == nil {
 		t.Fatal("an image that was already there became an intake")
 	}
 	// Nor on the next look, with nothing new beside it.
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels, false); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestA, t0)}, labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestA)); err == nil {
@@ -162,7 +222,7 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	}
 
 	later := []plan.Candidate{cand(digestA, t0), cand(digestB, t0.Add(time.Minute))}
-	if err := x.ingest(ctx, tok, "dev", "cart", later, labels, false); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", later, labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	in, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB))
@@ -179,7 +239,7 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	if err := x.PG.CI.Resolve(ctx, in.ID, pg.IntakeFailed, "", "boom"); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.ingest(ctx, tok, "dev", "cart", later, labels, false); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", later, labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); again.Status != pg.IntakeFailed {
@@ -193,7 +253,7 @@ func TestIngestReportsEachNewBuildOnce(t *testing.T) {
 	if _, _, ok, _ := x.PG.CI.DiscoveryMark(ctx, "dev", "cart"); ok {
 		t.Error("the mark survived discovery being turned off")
 	}
-	if err := x.ingest(ctx, tok, "dev", "cart", append(later, cand(digestC, t0.Add(2*time.Minute))), labels, false); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", append(later, cand(digestC, t0.Add(2*time.Minute))), labels, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestC)); err == nil {
@@ -217,22 +277,52 @@ func TestIngestWaitsForTheBuildTimes(t *testing.T) {
 	running := cand(digestA, t0)
 	running.Current, running.BuiltAt = true, &built
 	none := func(plan.Candidate) map[string]string { return nil }
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, true); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, live{runs: true}); err != nil {
 		t.Fatal(err)
 	}
 	next := cand(digestB, t0.Add(time.Minute))
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, true); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{runs: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err == nil {
 		t.Fatal("a build of unknown age was reported")
 	}
 	next.BuiltAt = &rebuilt
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, true); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{runs: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err != nil {
 		t.Errorf("the build was not reported once its age was known: %v", err)
+	}
+}
+
+// A build a pipeline already reported is handled, even when its age cannot
+// be told: discovery moves past it rather than waiting on it for good.
+func TestIngestMovesPastAReportedBuildOfUnknownAge(t *testing.T) {
+	x, tok := service(t)
+	x.Hub = &catalog.Hub{Settings: x.Settings}
+	ctx := context.Background()
+	if err := x.Settings.Save(ctx, x.PG, audit.System, "environments", &settings.Environments{Items: []settings.Environment{
+		{Name: "dev", Tier: "development", CI: settings.CIApprove, Discover: tok.ID},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
+	none := func(plan.Candidate) map[string]string { return nil }
+	running := cand(digestA, t0)
+	running.Current = true
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running}, none, live{runs: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := x.Accept(ctx, tok, Request{Service: "cart", Env: "dev", Digest: digestB}); err != nil {
+		t.Fatal(err)
+	}
+	next := cand(digestB, t0.Add(time.Minute))
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{running, next}, none, live{runs: true}); err != nil {
+		t.Fatal(err)
+	}
+	if mark, _, _, _ := x.PG.CI.DiscoveryMark(ctx, "dev", "cart"); !mark.Equal(t0.Add(time.Minute)) {
+		t.Errorf("mark %v: stuck before a build the pipeline already reported", mark)
 	}
 }
 
@@ -250,13 +340,13 @@ func TestIngestDoesNotRepeatAPipelinesReport(t *testing.T) {
 	}
 	t0 := time.Now().Add(-time.Hour)
 	none := func(plan.Candidate) map[string]string { return nil }
-	if err := x.ingest(ctx, tok, "dev", "cart", nil, none, false); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", nil, none, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := x.Accept(ctx, tok, Request{Service: "cart", Env: "dev", Digest: digestB, Key: "pipeline-42"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestB, t0)}, none, false); err != nil {
+	if err := x.ingest(ctx, tok, "dev", "cart", []plan.Candidate{cand(digestB, t0)}, none, live{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.PG.CI.IntakeByKey(ctx, pg.ScopedKey("cart", "dev", digestB)); err == nil {

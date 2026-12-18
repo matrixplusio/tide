@@ -2,6 +2,8 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -113,5 +115,45 @@ func TestUnmaskFillsInWhatTheCallerDidNotSee(t *testing.T) {
 	}
 	if typed.Token != "brand-new" {
 		t.Fatalf("unmasking replaced a supplied secret: %q", typed.Token)
+	}
+}
+
+// A URL saved on a Telegram channel before it was refused there is cleared
+// on the next save: kept like a secret, it could never be sent back empty.
+func TestSavingATelegramChannelClearsAnOldURL(t *testing.T) {
+	s, _ := testdb.Setup(t)
+	box, err := crypto.New("ZGV2LW9ubHktZW5jcnlwdGlvbi1rZXktMzItYnl0ZXM=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &Store{PG: s, Box: box}
+	ctx := context.Background()
+	save := func(n *Notify) {
+		t.Helper()
+		if err := s.Tx(ctx, func(tx *pg.Store) error {
+			return store.Save(ctx, tx, audit.Actor{Sub: "test", Name: "test"}, "notify", n)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Stored as an older release let it be, past what Save now does.
+	old := &Notify{Channels: []Channel{{Name: "tg", Kind: "telegram", URL: "https://hooks.example.com/x", Secret: "123456:" + "AAH-example_token_0123456789abc", ChatID: "-100123"}}}
+	if err := walkSecrets(reflect.ValueOf(old), box.Encrypt); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Settings.Put(ctx, "notify", b, "test"); err != nil {
+		t.Fatal(err)
+	}
+	save(&Notify{Channels: []Channel{{Name: "tg", Kind: "telegram", Secret: Masked, ChatID: "-100123"}}})
+	var got Notify
+	if err := store.Load(ctx, "notify", &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Channels) != 1 || got.Channels[0].URL != "" || got.Channels[0].Secret == "" {
+		t.Fatalf("channel after saving: %+v", got.Channels)
 	}
 }

@@ -508,6 +508,17 @@ type Notify struct {
 	Rules    []NotifyRule `json:"rules"`
 }
 
+// dropUnused clears what a channel's kind does not use. Keeping secrets
+// would otherwise carry a URL saved on a Telegram channel forward for good,
+// with nothing able to send it back empty.
+func (n *Notify) dropUnused() {
+	for i := range n.Channels {
+		if n.Channels[i].Kind == "telegram" {
+			n.Channels[i].URL = ""
+		}
+	}
+}
+
 type Channel struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"` // lark / teams / webhook / telegram
@@ -779,6 +790,9 @@ func (s *Store) Save(ctx context.Context, tx *pg.Store, actor audit.Actor, secti
 			return err
 		}
 		keepSecrets(reflect.ValueOf(next), reflect.ValueOf(prev))
+	}
+	if n, ok := next.(*Notify); ok {
+		n.dropUnused()
 	}
 	changed := diffSecrets(reflect.ValueOf(next), reflect.ValueOf(prev), "")
 	enc := deepCopy(next)

@@ -25,10 +25,16 @@ import (
 // report would — same policy, same approvals, same notifications, under the
 // CI token the environment names.
 
-// discoverLimit bounds one pass. It runs in the leader loop ahead of the
-// intakes, so a slow Kargo must not hold those up; services it did not get to
-// are looked at next pass, their marks unmoved.
-const discoverLimit = 30 * time.Second
+// discoverRead bounds reading one service's freight and images. A pass runs
+// in the leader loop ahead of the intakes, so a Kargo or registry that hangs
+// must not hold those up for long; under the upstream client's own 30s, so
+// it is this limit that ends the wait.
+const discoverRead = 20 * time.Second
+
+// discoverWrite bounds recording what was found. Apart from the read limit:
+// running out of time to read must not cut an intake off from its audit
+// entry, or a mark from the intake it follows.
+const discoverWrite = 10 * time.Second
 
 // DefaultDiscoverEvery is how often freight is read. Kargo's own interval is
 // minutes, so looking every pass of the intake worker would only ask the
@@ -80,11 +86,11 @@ func (s *Service) discover(ctx context.Context) {
 	// and all: revoking is how discovery is stopped in a hurry, and pointing
 	// it at a new token afterwards must start from that moment, not release
 	// everything built in between.
-	type running struct {
+	type enabled struct {
 		env settings.Environment
 		tok *pg.CIToken
 	}
-	var on []running
+	var on []enabled
 	for _, e := range envs.Items {
 		if e.Discover == "" || e.CIMode() == settings.CIOff {
 			continue
@@ -94,7 +100,7 @@ func (s *Service) discover(ctx context.Context) {
 			zap.L().Warn("ci discovery: the environment's token is revoked or gone", zap.String("env", e.Name))
 			continue
 		}
-		on = append(on, running{e, &tokens[i]})
+		on = append(on, enabled{e, &tokens[i]})
 	}
 	names := make([]string, 0, len(on))
 	for _, r := range on {
@@ -115,31 +121,71 @@ func (s *Service) discover(ctx context.Context) {
 	// One memo for the pass: services of one Kargo project share its
 	// freight and stage lists.
 	ctx = plan.WithMemo(ctx, plan.NewMemo())
+	var jobs []discoverJob
 	for _, r := range on {
 		for _, svc := range snap.Services {
 			d := svc.Envs[r.env.Name]
 			if d == nil || d.KargoProject == "" || d.KargoStage == "" {
 				continue
 			}
-			if ctx.Err() != nil {
-				zap.L().Warn("ci discovery: the pass ran out of time", zap.Duration("limit", discoverLimit))
-				return
-			}
-			s.discoverService(ctx, r.tok, r.env.Name, d)
+			jobs = append(jobs, discoverJob{tok: r.tok, env: r.env.Name, d: d})
 		}
+	}
+	sweep(ctx, jobs, discoverRead, s.discoverService)
+}
+
+type discoverJob struct {
+	tok *pg.CIToken
+	env string
+	d   *catalog.Deployment
+}
+
+// sweep runs each job under its own read limit. An upstream that runs out of
+// time is not asked again this pass: every service behind it would wait the
+// same, and the environments after it would never be looked at. Its services
+// keep their marks and are looked at next pass.
+func sweep(ctx context.Context, jobs []discoverJob, limit time.Duration, run func(context.Context, discoverJob) error) {
+	slow := map[string]bool{}
+	var skipped []string
+	for _, j := range jobs {
+		if ctx.Err() != nil {
+			zap.L().Info("ci discovery: pass stopped", zap.Error(ctx.Err()))
+			return
+		}
+		if slow[j.d.Upstream] {
+			skipped = append(skipped, j.env+"/"+j.d.Service)
+			continue
+		}
+		rctx, cancel := context.WithTimeout(ctx, limit)
+		err := run(rctx, j)
+		timedOut := ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(rctx.Err(), context.DeadlineExceeded))
+		cancel()
+		switch {
+		case timedOut:
+			slow[j.d.Upstream] = true
+			zap.L().Warn("ci discovery: upstream too slow, left for the next pass", zap.String("upstream", j.d.Upstream),
+				zap.String("service", j.d.Service), zap.String("env", j.env), zap.Duration("limit", limit))
+		case err != nil && ctx.Err() == nil:
+			zap.L().Warn("ci discovery: looking for new builds failed", zap.String("service", j.d.Service), zap.String("env", j.env), zap.Error(err))
+		}
+	}
+	if len(skipped) > 0 {
+		zap.L().Warn("ci discovery: skipped behind a slow upstream", zap.Strings("services", skipped))
 	}
 }
 
-func (s *Service) discoverService(ctx context.Context, tok *pg.CIToken, env string, d *catalog.Deployment) {
+// discoverService reads one service's freight under ctx's read limit and
+// records what it found under a limit of its own.
+func (s *Service) discoverService(ctx context.Context, j discoverJob) error {
+	tok, env, d := j.tok, j.env, j.d
 	cands, err := plan.List(ctx, s.Hub, d, nil, true)
 	if err != nil {
-		zap.L().Warn("ci discovery: listing freight failed", zap.String("service", d.Service), zap.String("env", env), zap.Error(err))
-		return
+		return err
 	}
 	// A stage fed by another stage takes promoted freight, not new builds:
 	// the same reason Accept refuses a pipeline's report for it.
 	if !cands.Direct {
-		return
+		return nil
 	}
 	labels := func(c plan.Candidate) map[string]string {
 		cl, err := s.Hub.ClientsFor(ctx, env)
@@ -152,9 +198,26 @@ func (s *Service) discoverService(ctx context.Context, tok *pg.CIToken, env stri
 		}
 		return img.Labels
 	}
-	if err := s.ingest(ctx, tok, env, d.Service, cands.Items, labels, d.Freight != ""); err != nil {
-		zap.L().Warn("ci discovery: recording new builds failed", zap.String("service", d.Service), zap.String("env", env), zap.Error(err))
-	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoverWrite)
+	defer cancel()
+	return s.ingest(wctx, tok, env, d.Service, cands.Items, labels, liveOf(d))
+}
+
+// live is what the stage runs, as the catalog last saw it: Kargo's current
+// freight, or failing that the image Argo CD shows. Used where the freight
+// list cannot say — the running freight gone from it, or its image no
+// longer in the registry.
+type live struct {
+	runs    bool
+	digest  string
+	builtAt *time.Time
+}
+
+// liveOf reads the deployment. Either source counts as running: the catalog
+// keeps a stage it could not read with no freight, and that is not a stage
+// running nothing.
+func liveOf(d *catalog.Deployment) live {
+	return live{runs: d.Freight != "" || d.Digest != "", digest: d.Digest, builtAt: d.BuiltAt}
 }
 
 // ingest turns what is new in a service's freight since its mark into at
@@ -166,10 +229,9 @@ func (s *Service) discoverService(ctx context.Context, tok *pg.CIToken, env stri
 // subscription changed — and every image it lists comes back with a fresh
 // creation time. Reporting each of them would release whichever one did not
 // fail first, which is how an older image ends up replacing the running one.
-// Hence also: nothing older than what runs, and not what runs. runs says
-// the stage has freight, whether or not it is still listed.
+// Hence also: nothing older than what runs, and not what runs.
 func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service string, cands []plan.Candidate,
-	labels func(plan.Candidate) map[string]string, runs bool) error {
+	labels func(plan.Candidate) map[string]string, now live) error {
 	mark, seen, ok, err := s.PG.CI.DiscoveryMark(ctx, env, service)
 	if err != nil {
 		return err
@@ -181,19 +243,31 @@ func (s *Service) ingest(ctx context.Context, tok *pg.CIToken, env, service stri
 		// clock running ahead here would hide the first build for good.
 		return s.PG.CI.SetDiscoveryMark(ctx, env, service, newest, atNewest)
 	}
-	switch c, res := pick(cands, mark, seen, runs); res {
+	key := env + "/" + service
+	switch c, res := pick(cands, mark, seen, now); res {
 	case pickUnsure:
-		// Left where it was, so the build is reported once its age can be
-		// told; an image without a build time waits here for good, and says so.
-		zap.L().Warn("ci discovery: a new build is waiting until its build time and the running one's can be read",
-			zap.String("service", service), zap.String("env", env), zap.String("digest", c.Digest))
-		return nil
+		// A build already reported needs no age: it is handled either way.
+		known, err := s.PG.CI.KnownDigest(ctx, service, env, c.Digest)
+		if err != nil {
+			return err
+		}
+		if !known {
+			// Left where it was, so the build is reported once its age can
+			// be told. An image without a build time waits here for good:
+			// said once per build, not every pass.
+			if prev, loaded := s.waiting.Swap(key, c.Digest); !loaded || prev != c.Digest {
+				zap.L().Warn("ci discovery: a new build is waiting until its build time and the running one's can be read",
+					zap.String("service", service), zap.String("env", env), zap.String("digest", c.Digest))
+			}
+			return nil
+		}
 	case pickNew:
 		if err := s.report(ctx, tok, env, service, c, labels); err != nil {
 			// Left where it was, so the next pass tries again.
 			return err
 		}
 	}
+	s.waiting.Delete(key)
 	if newest.IsZero() {
 		return nil
 	}
@@ -256,7 +330,7 @@ func latest(cands []plan.Candidate) (newest time.Time, digests []string) {
 // not always give them (unreachable, rate limited, an image without one).
 // Without them it is pickUnsure: reporting anyway is how a recreated
 // warehouse would roll a service back.
-func pick(cands []plan.Candidate, mark time.Time, seen []string, runs bool) (plan.Candidate, pickResult) {
+func pick(cands []plan.Candidate, mark time.Time, seen []string, now live) (plan.Candidate, pickResult) {
 	mark = mark.Truncate(time.Second)
 	var current *plan.Candidate
 	for i := range cands {
@@ -277,16 +351,20 @@ func pick(cands []plan.Candidate, mark time.Time, seen []string, runs bool) (pla
 			best = c
 		}
 	}
-	if best == nil || best.Current || current != nil && best.Digest == current.Digest {
+	if best == nil || best.Current || current != nil && best.Digest == current.Digest || strings.EqualFold(best.Digest, now.digest) {
 		return plan.Candidate{}, pickNone
 	}
-	if !runs {
+	if !now.runs {
 		return *best, pickNew
 	}
-	if current == nil || current.BuiltAt == nil || best.BuiltAt == nil {
+	built := now.builtAt
+	if current != nil && current.BuiltAt != nil {
+		built = current.BuiltAt
+	}
+	if built == nil || best.BuiltAt == nil {
 		return *best, pickUnsure
 	}
-	if best.BuiltAt.Before(*current.BuiltAt) {
+	if best.BuiltAt.Before(*built) {
 		return plan.Candidate{}, pickNone
 	}
 	return *best, pickNew
