@@ -415,3 +415,33 @@ func commitsJSON(list []CICommit) []byte {
 	}
 	return b
 }
+
+// DiscoveryMark is how far discovery has read a service's freight in an
+// environment; ok is false the first time the service is looked at.
+func (r *CI) DiscoveryMark(ctx context.Context, env, service string) (since time.Time, ok bool, err error) {
+	var marks []time.Time
+	err = r.db.WithContext(ctx).Raw(`SELECT since FROM ci_discovery_marks WHERE env = $1 AND service = $2`, env, service).Scan(&marks).Error
+	if err != nil || len(marks) == 0 {
+		return time.Time{}, false, err
+	}
+	return marks[0], true, nil
+}
+
+// SetDiscoveryMark moves the mark forward, never back: two passes that
+// overlap cannot rewind it.
+func (r *CI) SetDiscoveryMark(ctx context.Context, env, service string, since time.Time) error {
+	return r.db.WithContext(ctx).Exec(`
+		INSERT INTO ci_discovery_marks (env, service, since) VALUES ($1, $2, $3)
+		ON CONFLICT (env, service) DO UPDATE SET since = GREATEST(ci_discovery_marks.since, EXCLUDED.since)`,
+		env, service, since).Error
+}
+
+// ForgetDiscovery drops the marks of every environment not in keep. Turning
+// discovery off and on again then starts from what is there at that moment,
+// instead of releasing everything built while it was off.
+func (r *CI) ForgetDiscovery(ctx context.Context, keep []string) error {
+	if keep == nil {
+		keep = []string{}
+	}
+	return r.db.WithContext(ctx).Exec(`DELETE FROM ci_discovery_marks WHERE NOT (env = ANY($1))`, keep).Error
+}

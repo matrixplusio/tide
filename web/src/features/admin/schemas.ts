@@ -160,6 +160,7 @@ export const environmentsSchema = z
         upstream: z.string(),
         promotesFrom: z.string(),
         ci: z.enum(CI_MODES),
+        discover: z.string(),
       }),
     ),
   })
@@ -171,6 +172,7 @@ export const environmentsSchema = z
       else if (!ENV_RE.test(n)) addIssue(ctx, ['items', i, 'name'], envNameMsg())
       else if (seen.has(n)) addIssue(ctx, ['items', i, 'name'], i18n.t('av.envDup', { name: n }))
       if (it.promotesFrom && !v.items.slice(0, i).some((x) => x.name.trim() === it.promotesFrom)) addIssue(ctx, ['items', i, 'promotesFrom'], i18n.t('av.promotesFromOrder'))
+      if (it.discover && it.ci === 'off') addIssue(ctx, ['items', i, 'discover'], i18n.t('av.discoverNeedsCI'))
       seen.add(n)
     })
   })

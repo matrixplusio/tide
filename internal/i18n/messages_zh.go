@@ -132,6 +132,8 @@ var zhCNSettings = map[Key]string{ //nolint:gosec // G101: message templates, no
 	"s.badLabelKey":          "不是合法的 Kubernetes label 键",
 	"s.badLabelValue":        "不是合法的 label 值",
 	"s.batchDimNeedsTwo":     "批量维度需要至少列出 2 个取值，取值顺序就是变更的先后顺序",
+	"s.discoverToken":        "请选择一个未吊销的 CI 令牌，仓库发现以它的身份建单",
+	"s.discoverNeedsCI":      "仓库发现的结果按 CI 处理，请先把 CI 设为非「关闭」",
 	"s.channelKind":          "类型只能是 lark、teams、webhook 或 telegram",
 	"s.tgTokenRequired":      "请填写 Telegram 机器人 Token",
 	"s.tgTokenFormat":        "Token 格式不对，应为 BotFather 给的「数字:字母串」",

@@ -5,7 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { applyServerError } from '../../../lib/forms'
 import { TIERS, tierLabel } from '../../../lib/permissions'
 import { Button, ButtonRow, EmptyState, Form, FormErrorBanner, FormField, Group, GroupHeader, Input, Note, Select, Textarea, useToast } from '../../../components/ui'
-import { useSaveSettings } from '../queries'
+import { useCITokens, useSaveSettings } from '../queries'
 import { environmentsSchema, type EnvironmentsValues } from '../schemas'
 import type { CIMode, Environment } from '../types'
 import { i18n } from '../../../lib/i18n'
@@ -28,7 +28,7 @@ const ciHint = (mode: CIMode): string =>
         ? i18n.t('envForm.ciNotifyHint')
         : i18n.t('envForm.ciOffHint')
 
-const emptyEnv = (): EnvironmentsValues['items'][number] => ({ name: '', displayName: '', tier: 'development', description: '', upstream: '', promotesFrom: '', ci: 'off' })
+const emptyEnv = (): EnvironmentsValues['items'][number] => ({ name: '', displayName: '', tier: 'development', description: '', upstream: '', promotesFrom: '', ci: 'off', discover: '' })
 
 export function EnvironmentsForm({ initial, upstreams }: { initial: { items: Environment[] | null } | null | undefined; upstreams: string[] }) {
   const { t } = useTranslation()
@@ -38,18 +38,22 @@ export function EnvironmentsForm({ initial, upstreams }: { initial: { items: Env
   const form = useForm<EnvironmentsValues>({
     resolver: zodResolver(environmentsSchema),
     mode: 'onTouched',
-    defaultValues: { items: (initial?.items ?? []).map((e) => ({ ...e, displayName: e.displayName ?? '', description: e.description ?? '', upstream: e.upstream ?? '', promotesFrom: e.promotesFrom ?? '', ci: e.ci ?? 'off' })) },
+    defaultValues: { items: (initial?.items ?? []).map((e) => ({ ...e, displayName: e.displayName ?? '', description: e.description ?? '', upstream: e.upstream ?? '', promotesFrom: e.promotesFrom ?? '', ci: e.ci ?? 'off', discover: e.discover ?? '' })) },
   })
   const { register, handleSubmit, formState, control, watch } = form
   const { fields, append, remove, move } = useFieldArray({ control, name: 'items' })
   const items = watch('items')
   const errors = formState.errors.items
+  // Listing tokens takes ci.manage or settings.manage; without either the
+  // choice still shows what is saved, by id.
+  const tokens = useCITokens().data?.items ?? []
+  const active = tokens.filter((tk) => !tk.revokedAt)
 
   const onSubmit = handleSubmit(async (v) => {
     setFormError(null)
     try {
       await save.mutateAsync({
-        items: v.items.map((e) => ({ name: e.name.trim(), displayName: e.displayName.trim(), tier: e.tier, description: e.description.trim(), upstream: e.upstream, promotesFrom: e.promotesFrom, ci: e.ci })),
+        items: v.items.map((e) => ({ name: e.name.trim(), displayName: e.displayName.trim(), tier: e.tier, description: e.description.trim(), upstream: e.upstream, promotesFrom: e.promotesFrom, ci: e.ci, ...(e.discover ? { discover: e.discover } : {}) })),
       })
       form.reset(v)
       toast.success(t('envForm.saved'))
@@ -77,6 +81,8 @@ export function EnvironmentsForm({ initial, upstreams }: { initial: { items: Env
         if (cur?.upstream && !upstreams.includes(cur.upstream)) upstreamOptions.push([cur.upstream, t('envForm.missing', { name: cur.upstream })])
         const sourceOptions: [string, string][] = [['', t('envForm.notNeeded')], ...items.slice(0, i).filter((x) => x.name.trim()).map((x): [string, string] => [x.name.trim(), x.displayName ? t('scope.envNamed', { display: x.displayName, name: x.name }) : x.name])]
         if (cur?.promotesFrom && !sourceOptions.some(([v]) => v === cur.promotesFrom)) sourceOptions.push([cur.promotesFrom, t('envForm.mustPrecede', { name: cur.promotesFrom })])
+        const discoverOptions: [string, string][] = [['', t('envForm.discoverOff')], ...active.map((tk): [string, string] => [tk.id, t('envForm.discoverAs', { name: tk.name })])]
+        if (cur?.discover && !discoverOptions.some(([v]) => v === cur.discover)) discoverOptions.push([cur.discover, t('envForm.discoverUnknown', { id: cur.discover })])
         return (
           <div key={f.id}>
             <GroupHeader
@@ -119,6 +125,9 @@ export function EnvironmentsForm({ initial, upstreams }: { initial: { items: Env
               </FormField>
               <FormField label={t('envForm.ci')} error={e?.ci?.message} hint={ciHint(cur?.ci ?? 'off')}>
                 {(p) => <Select {...p} {...register(`items.${i}.ci`)} options={ciOptions()} />}
+              </FormField>
+              <FormField label={t('envForm.discover')} error={e?.discover?.message} hint={t('envForm.discoverHint')}>
+                {(p) => <Select {...p} {...register(`items.${i}.discover`)} options={discoverOptions} />}
               </FormField>
               <FormField label={t('envForm.description')} error={e?.description?.message}>
                 {(p) => <Textarea {...p} {...register(`items.${i}.description`)} rows={2} placeholder={t('admin.optional')} />}

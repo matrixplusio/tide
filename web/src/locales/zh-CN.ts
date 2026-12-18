@@ -1440,6 +1440,7 @@ const zhCN = {
     resetDone: '已重置 {{who}} 的密码，该账号的会话已全部失效',
   },
   av: {
+    discoverNeedsCI: '仓库发现的结果按 CI 处理，CI 触发方式不能是「关闭」',
     larkId: '飞书 ID 只能是字母、数字、下划线、横线，最长 64 位',
     teamsId: 'Teams ID 应为 36 位 GUID（Microsoft Entra 用户 Object ID）',
     telegramId: 'Telegram ID 应为纯数字的用户 ID（不是 @用户名）',
@@ -1507,6 +1508,11 @@ const zhCN = {
     announcementTextRequired: '启用公告时请填写内容',
   },
   envForm: {
+    discover: '仓库发现',
+    discoverOff: '关闭（只认流水线的通知）',
+    discoverAs: '开启，以令牌 {{name}} 的身份',
+    discoverUnknown: '令牌 {{id}}（已吊销或看不到）',
+    discoverHint: '流水线通知不到 Tide 时用：Tide 每分钟自己查一次 Kargo，发现新镜像就当作收到了 CI 通知，按上面的 CI 触发方式处理。开启时已有的镜像不算新的。镜像上的 org.opencontainers.image.revision / source 和 tide.io/pipeline、actor、reason、jira 标签会作为构建信息显示。吊销令牌即停止',
     ci: 'CI 触发方式',
     ciOff: '关闭',
     ciApprove: '建单，等人确认',

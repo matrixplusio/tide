@@ -277,6 +277,20 @@ func TestAPIContract(t *testing.T) {
 	expect(t, opsClient.do("GET", "/api/v1/services", nil), errcode.Forbidden)
 	expect(t, opsClient.do("POST", "/api/v1/releases", map[string]any{"env": "qa", "jiraTicket": "OPS-1", "reason": "fix it",
 		"items": []map[string]any{{"service": "a", "freight": strings.Repeat("a", 40)}}}), errcode.Forbidden)
+	// Managing environments is not managing CI tokens: discovery releases as a
+	// token, so turning it on takes the token permission as well. Without
+	// discovery the same request gets past the permission check (and fails
+	// validation, which keeps this test from saving anything).
+	expect(t, c.do("POST", "/api/v1/roles", map[string]any{"id": "envkeeper", "name": "环境管理", "permissions": []string{"environments.manage"}}), errcode.OK)
+	expect(t, c.do("POST", "/api/v1/role-bindings", map[string]any{"roleId": "envkeeper", "subject": "user:" + ops.Sub, "envs": []string{"*"}}), errcode.OK)
+	expect(t, opsClient.do("PUT", "/api/v1/settings/environments", map[string]any{"items": []map[string]any{
+		{"name": "dev", "tier": "development", "ci": "approve", "discover": "11111111-1111-1111-1111-111111111111"}}}), errcode.Forbidden)
+	expect(t, opsClient.do("PUT", "/api/v1/settings/environments", map[string]any{"items": []any{}}), errcode.ValidationFailed, "items")
+	json.Unmarshal(c.do("GET", "/api/v1/role-bindings?role=envkeeper", nil).Data, &bindings)
+	if len(bindings.Items) != 1 {
+		t.Fatalf("envkeeper bindings: %+v", bindings)
+	}
+	expect(t, c.do("DELETE", "/api/v1/role-bindings/"+itoa(bindings.Items[0].ID), nil), errcode.OK)
 	// Restart is its own permission: a restarter cannot upgrade, and vice versa.
 	expect(t, c.do("POST", "/api/v1/roles", map[string]any{"id": "restarter", "name": "重启者", "permissions": []string{"services.view", "releases.restart"}}), errcode.OK)
 	expect(t, c.do("POST", "/api/v1/role-bindings", map[string]any{"roleId": "restarter", "subject": "user:" + ops.Sub, "envs": []string{"*"}}), errcode.OK)
@@ -336,6 +350,9 @@ func TestAPIContract(t *testing.T) {
 	// A verification source must be an earlier environment (no self, no cycles).
 	expect(t, c.do("PUT", "/api/v1/settings/environments", map[string]any{"items": []map[string]any{{"name": "uat", "tier": "staging", "promotesFrom": "qa"}, {"name": "qa", "tier": "testing", "promotesFrom": "qa"}}}),
 		errcode.ValidationFailed, "items.0.promotesFrom", "items.1.promotesFrom")
+	// Discovery acts as a CI token that exists, and feeds CI, so CI is on.
+	expect(t, c.do("PUT", "/api/v1/settings/environments", map[string]any{"items": []map[string]any{{"name": "dev", "tier": "development", "discover": "11111111-1111-1111-1111-111111111111"}}}),
+		errcode.ValidationFailed, "items.0.discover")
 	expect(t, c.do("PUT", "/api/v1/settings/environments", map[string]any{"items": []map[string]any{{"name": "dev", "displayName": "开发", "tier": "development"}, {"name": "prod", "tier": "production"}}}), errcode.OK)
 	// Jira is required only in production-tier environments and the reason
 	// everywhere (default policy); both are reported at once.

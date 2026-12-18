@@ -73,7 +73,7 @@ func Migrate(ctx context.Context, db *gorm.DB) error {
 func grant(db *gorm.DB) error {
 	stmts := []string{
 		`GRANT USAGE ON SCHEMA public TO ` + AppRole,
-		`GRANT SELECT, INSERT, UPDATE, DELETE ON releases, release_items, release_counters, settings, sessions, captcha_challenges, users, local_credentials, groups, group_members, roles, role_bindings, ci_tokens, ci_intake, cache_generation TO ` + AppRole,
+		`GRANT SELECT, INSERT, UPDATE, DELETE ON releases, release_items, release_counters, settings, sessions, captcha_challenges, users, local_credentials, groups, group_members, roles, role_bindings, ci_tokens, ci_intake, ci_discovery_marks, cache_generation TO ` + AppRole,
 		`GRANT SELECT ON schema_migrations TO ` + AppRole,
 		`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ` + AppRole,
 		// append-only: enforced by the database, not by the absence of an endpoint.

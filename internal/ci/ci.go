@@ -50,6 +50,11 @@ type Service struct {
 	// Tick is how often the worker looks. Zero means the defaults.
 	Wait time.Duration
 	Tick time.Duration
+	// DiscoverEvery is how often environments that discover builds have
+	// their freight read; zero means DefaultDiscoverEvery. discovered is
+	// when that last happened.
+	DiscoverEvery time.Duration
+	discovered    atomic.Int64
 }
 
 func (s *Service) wait() time.Duration {
@@ -283,7 +288,16 @@ func Actor(t *pg.CIToken) audit.Actor {
 // intake would be marked failed while the other one's release was running —
 // the page would say "failed" about a release that is deploying.
 func (s *Service) Run(ctx context.Context) {
-	pg.Lead(ctx, s.PG.DB(), pg.LockCIIntake, s.tick(), "ci intake", s.Process)
+	pg.Lead(ctx, s.PG.DB(), pg.LockCIIntake, s.tick(), "ci intake", func(ctx context.Context) {
+		// Here and not in Process, which the API also runs right after a
+		// pipeline reports: reading every project's freight does not belong
+		// in somebody's request. Before the pass, so a build found now is
+		// released in it.
+		if s.Hub != nil && s.discoverDue(time.Now()) {
+			s.discover(ctx)
+		}
+		s.Process(ctx)
+	})
 }
 
 // warehousesFor resolves which Kargo warehouses feed this service in this

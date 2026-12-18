@@ -1438,6 +1438,7 @@ const en: Messages = {
     resetDone: "Reset {{who}}'s password; every session of that account ended",
   },
   av: {
+    discoverNeedsCI: 'Discovered builds are handled as CI reports, so the CI mode cannot be off',
     larkId: 'A Lark ID is letters, digits, _ and -, at most 64 characters',
     teamsId: 'A Teams ID is a 36-character GUID (a Microsoft Entra user object ID)',
     telegramId: 'A Telegram ID is the numeric user ID (not an @username)',
@@ -1505,6 +1506,11 @@ const en: Messages = {
     announcementTextRequired: 'An enabled announcement needs some text',
   },
   envForm: {
+    discover: 'Repository discovery',
+    discoverOff: 'Off (only pipeline reports)',
+    discoverAs: 'On, as token {{name}}',
+    discoverUnknown: 'token {{id}} (revoked or not visible)',
+    discoverHint: 'For pipelines that cannot reach Tide: every minute Tide reads Kargo itself and treats each new image as a CI report, handled as the CI mode above says. Images already there when it is turned on are not new. The labels org.opencontainers.image.revision / source and tide.io/pipeline, actor, reason, jira on the image show as its build details. Revoking the token stops it',
     ci: 'Trigger from CI',
     ciOff: 'Off',
     ciApprove: 'Create, wait for confirmation',

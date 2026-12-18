@@ -92,6 +92,8 @@ export interface Environment {
   promotesFrom: string
   /** What a build pipeline's webhook may do here. */
   ci: CIMode
+  /** CI token Tide acts as when it finds new images here itself; "" = off. */
+  discover?: string
 }
 
 /** off: refuse CI releases. notify: only have the new image found, release

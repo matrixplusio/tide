@@ -141,6 +141,24 @@ func (a *API) putSettings(c *gin.Context) {
 		// Resolve masked tokens first so the live check uses real credentials.
 		a.keepMaskedTokens(ctx, ups)
 	}
+	// Discovery releases as a CI token, so pointing an environment at one is
+	// using that credential: it takes a permission that manages tokens, not
+	// only the one that manages environments. Turning it off takes nothing
+	// more. The stored list is read fresh; failing to read it is no reason
+	// to let the change through.
+	if envs, ok := next.(*settings.Environments); ok {
+		prev, err := a.Settings.Environments(ctx)
+		if err != nil && !errors.Is(err, settings.ErrNotConfigured) {
+			respond.Fail(c, err)
+			return
+		}
+		if discoveryTaken(prev, *envs) {
+			if err := a.check(c, rbac.CIManage, rbac.SettingsManage); err != nil {
+				respond.Fail(c, err)
+				return
+			}
+		}
+	}
 	if err := a.validateSection(ctx, next); err != nil {
 		respond.Fail(c, err)
 		return
@@ -377,6 +395,9 @@ func (a *API) validateSection(ctx context.Context, v any) error {
 			return err
 		}
 		validateEnvironments(s, ups, add)
+		if err := a.validateDiscovery(ctx, s, add); err != nil {
+			return err
+		}
 	case *settings.Notify:
 		envs, err := a.Settings.Environments(ctx)
 		if err != nil {
@@ -672,6 +693,46 @@ func validateEnvironments(s *settings.Environments, ups settings.Upstreams, add 
 			add(validate.FieldKey(f("ci"), "s.ciModeEnum"))
 		}
 	}
+}
+
+// discoveryTaken reports whether next points any environment at a CI token
+// it was not already pointed at: turning discovery on, or switching tokens.
+func discoveryTaken(prev, next settings.Environments) bool {
+	for _, e := range next.Items {
+		d := strings.TrimSpace(e.Discover)
+		if d == "" {
+			continue
+		}
+		if p, ok := prev.Named(strings.TrimSpace(e.Name)); !ok || p.Discover != d {
+			return true
+		}
+	}
+	return false
+}
+
+// validateDiscovery checks the token an environment discovers builds as:
+// one that exists and is not revoked, since revoking it is how discovery is
+// stopped in an emergency. Discovery feeds CI intake, so CI must be on.
+func (a *API) validateDiscovery(ctx context.Context, s *settings.Environments, add func(*validate.FieldError)) error {
+	tokens, err := a.PG.CI.ListTokens(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range s.Items {
+		e := &s.Items[i]
+		e.Discover = strings.TrimSpace(e.Discover)
+		if e.Discover == "" {
+			continue
+		}
+		f := "items." + strconv.Itoa(i) + ".discover"
+		if !slices.ContainsFunc(tokens, func(t pg.CIToken) bool { return t.ID == e.Discover && t.RevokedAt == nil }) {
+			add(validate.FieldKey(f, "s.discoverToken"))
+		}
+		if e.CI == settings.CIOff {
+			add(validate.FieldKey(f, "s.discoverNeedsCI"))
+		}
+	}
+	return nil
 }
 
 func seenBefore(items []settings.Environment, name string) bool {

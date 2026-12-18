@@ -128,12 +128,19 @@ describe('bindings', () => {
 })
 
 describe('environmentsSchema', () => {
-  const env = (name: string, promotesFrom = '') => ({ name, displayName: '', tier: 'staging' as const, description: '', upstream: '', promotesFrom, ci: 'off' as const })
+  const env = (name: string, promotesFrom = '') => ({ name, displayName: '', tier: 'staging' as const, description: '', upstream: '', promotesFrom, ci: 'off' as 'off' | 'approve', discover: '' })
   it('allows a verification source only from an earlier environment', () => {
     expect(environmentsSchema.safeParse({ items: [env('qa'), env('uat', 'qa')] }).success).toBe(true)
     const later = environmentsSchema.safeParse({ items: [env('uat', 'qa'), env('qa')] })
     expect(later.error?.issues.map((i) => i.path.join('.'))).toEqual(['items.0.promotesFrom'])
     const self = environmentsSchema.safeParse({ items: [env('uat', 'uat')] })
     expect(self.success).toBe(false)
+  })
+
+  // Discovered builds are CI reports, so discovery with CI off does nothing.
+  it('asks for CI to be on where builds are discovered', () => {
+    const off = environmentsSchema.safeParse({ items: [{ ...env('dev'), discover: 'token-1' }] })
+    expect(issues(off)).toEqual({ 'items.0.discover': '仓库发现的结果按 CI 处理，CI 触发方式不能是「关闭」' })
+    expect(environmentsSchema.safeParse({ items: [{ ...env('dev'), ci: 'approve', discover: 'token-1' }] }).success).toBe(true)
   })
 })

@@ -127,6 +127,8 @@ var enSettings = map[Key]string{ //nolint:gosec // G101: message templates, not 
 	"s.badLabelKey":          "Not a valid Kubernetes label key",
 	"s.badLabelValue":        "Not a valid label value",
 	"s.batchDimNeedsTwo":     "A batch dimension needs at least 2 values; their order is the order the changes run in",
+	"s.discoverToken":        "Pick a CI token that is not revoked; discovered builds are released as it",
+	"s.discoverNeedsCI":      "Discovered builds are handled as CI reports, so CI cannot be off",
 	"s.channelKind":          "The kind is one of lark, teams, webhook or telegram",
 	"s.tgTokenRequired":      "Enter the Telegram bot token",
 	"s.tgTokenFormat":        "That is not a bot token; BotFather issues one shaped like 123456:ABC-xyz",

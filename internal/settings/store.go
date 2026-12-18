@@ -383,6 +383,11 @@ type Environment struct {
 	// for a person to confirm, CIAuto starts it without one. An approval rule
 	// still applies under CIAuto.
 	CI string `json:"ci"`
+	// Discover is the id of the CI token Tide acts as when it finds new
+	// images in this environment's warehouses itself, for builds whose
+	// pipeline cannot reach Tide. What it finds is handled as a pipeline's
+	// report would be, under CI. Empty: only pipelines report builds.
+	Discover string `json:"discover,omitempty"`
 }
 
 // CI modes for Environment.CI. Empty means CIOff: an environment takes CI
