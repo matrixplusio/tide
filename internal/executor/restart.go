@@ -119,7 +119,13 @@ func (x Restart) Execute(ctx context.Context, it *release.Item) (string, error) 
 
 // Poll waits until every workload has rolled out its restarted template.
 func (x Restart) Poll(ctx context.Context, it *release.Item) (ItemStatus, error) {
-	p, c, err := x.clients(ctx, it)
+	// Only reads: a restart already sent finishes and is reported as it went,
+	// even if its upstream's Kargo was removed in the meantime.
+	p, err := restartPayload(it)
+	if err != nil {
+		return ItemStatus{}, err
+	}
+	c, err := x.Hub.Named(ctx, p.Upstream)
 	if err != nil {
 		return ItemStatus{}, err
 	}

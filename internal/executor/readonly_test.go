@@ -70,4 +70,13 @@ func TestOperationsRefuseAnUpstreamThatLostItsKargo(t *testing.T) {
 	if n := argoCalls.Load(); n != 0 {
 		t.Errorf("Argo CD was called %d times for an upstream that refuses changes", n)
 	}
+	// Watching a restart that was already sent only reads, so it is not
+	// refused: it goes on to Argo CD (whose 404 here is not the point).
+	rs := &release.Item{Kind: release.KindRestart, Payload: payload}
+	if _, err := (Restart{Hub: hub}).Poll(ctx, rs); errors.Is(err, kargo.ErrNotConfigured) {
+		t.Errorf("restart poll refused: %v", err)
+	}
+	if argoCalls.Load() == 0 {
+		t.Error("restart poll never read from Argo CD")
+	}
 }

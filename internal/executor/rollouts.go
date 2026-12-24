@@ -303,8 +303,9 @@ func ActOnItem(ctx context.Context, hub *catalog.Hub, rel *release.Release, it r
 		return ErrNotWaiting
 	}
 	// Every decision here writes to Argo CD, abort included. An upstream
-	// whose Kargo was removed mid-rollout is read-only from then on; putting
-	// the Kargo back is how its release is finished or stopped.
+	// whose Kargo was removed mid-rollout is read-only from then on; only
+	// putting the Kargo back before the item times out lets it be finished
+	// or stopped from Tide.
 	c, err := hub.Writable(ctx, upstream)
 	if err != nil {
 		return err

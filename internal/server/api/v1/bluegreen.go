@@ -253,7 +253,7 @@ func (a *API) endOne(ctx context.Context, d *catalog.Deployment) (int, error) {
 	if d.ReadOnly {
 		return 0, kargo.ErrNotConfigured
 	}
-	cl, err := a.Hub.Named(ctx, d.Upstream)
+	cl, err := a.Hub.Writable(ctx, d.Upstream)
 	if err != nil {
 		return 0, err
 	}
@@ -383,7 +383,7 @@ func (a *API) rollback(c *gin.Context) {
 		respond.Fail(c, kargo.ErrNotConfigured)
 		return
 	}
-	cl, err := a.Hub.Named(ctx, d.Upstream)
+	cl, err := a.Hub.Writable(ctx, d.Upstream)
 	if err != nil {
 		respond.Fail(c, err)
 		return

@@ -6,12 +6,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
+	"tide/internal/audit"
 	"tide/internal/catalog"
+	"tide/internal/crypto"
 	"tide/internal/plan"
 	"tide/internal/server/api/errcode"
 	"tide/internal/settings"
+	"tide/internal/testdb"
 	"tide/internal/upstream/kargo"
 	"tide/internal/validate"
 )
@@ -113,5 +117,36 @@ func TestTestingAReadOnlyUpstreamSkipsKargo(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"argocd token", "argocd applications"}) {
 		t.Errorf("checks = %v, want the two Argo CD ones only", names)
+	}
+}
+
+// Right after a Kargo is removed the catalog may still serve the snapshot
+// from before, where the deployment is not yet marked read-only; ending a
+// window from it must still be refused before Argo CD is written to.
+func TestEndingAWindowChecksTheUpstreamNotTheSnapshot(t *testing.T) {
+	var argoCalls atomic.Int32
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		argoCalls.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(argo.Close)
+	s, _ := testdb.Setup(t)
+	box, err := crypto.New("ZGV2LW9ubHktZW5jcnlwdGlvbi1rZXktMzItYnl0ZXM=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := &settings.Store{PG: s, Box: box}
+	ctx := context.Background()
+	if err := set.Save(ctx, s, audit.System, "upstreams", &settings.Upstreams{Items: []settings.Upstream{
+		{Name: "acme", ArgoCDURL: argo.URL, ArgoCDToken: fakeToken},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	stale := &catalog.Deployment{Service: "cart", Env: "dev", Upstream: "acme", App: "cart-dev", KargoProject: "acme", KargoStage: "dev"}
+	if _, err := (&API{Deps: Deps{Hub: &catalog.Hub{Settings: set}}}).endOne(ctx, stale); !errors.Is(err, kargo.ErrNotConfigured) {
+		t.Errorf("ending a window from a stale snapshot: %v, want ErrNotConfigured", err)
+	}
+	if n := argoCalls.Load(); n != 0 {
+		t.Errorf("Argo CD was called %d times for an upstream that refuses changes", n)
 	}
 }
