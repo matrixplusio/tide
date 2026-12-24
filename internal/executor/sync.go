@@ -20,16 +20,24 @@ type Sync struct {
 
 func (Sync) Kind() string { return release.KindSync }
 
-func (x Sync) clients(ctx context.Context, it *release.Item) (*release.SyncPayload, *catalog.Clients, error) {
+func syncPayload(it *release.Item) (*release.SyncPayload, error) {
 	var p release.SyncPayload
 	if err := json.Unmarshal(it.Payload, &p); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (x Sync) clients(ctx context.Context, it *release.Item) (*release.SyncPayload, *catalog.Clients, error) {
+	p, err := syncPayload(it)
+	if err != nil {
 		return nil, nil, err
 	}
 	c, err := x.Hub.Writable(ctx, p.Upstream)
 	if err != nil {
 		return nil, nil, err
 	}
-	return &p, c, nil
+	return p, c, nil
 }
 
 // Validate: no promotion is running, the workloads still run the recorded
@@ -134,7 +142,14 @@ func syncStarted(ref string) (time.Time, bool) {
 // Poll: the Argo CD sync operation Tide started succeeded, then (with
 // Restart) every workload was restarted, then every workload rolled out.
 func (x Sync) Poll(ctx context.Context, it *release.Item) (ItemStatus, error) {
-	p, c, err := x.clients(ctx, it)
+	// Named, not Writable: a sync already sent is reported as it went, even
+	// if its upstream's Kargo was removed in the meantime. The restart below
+	// is the one change made from here, and asks for Writable itself.
+	p, err := syncPayload(it)
+	if err != nil {
+		return ItemStatus{}, err
+	}
+	c, err := x.Hub.Named(ctx, p.Upstream)
 	if err != nil {
 		return ItemStatus{}, err
 	}
@@ -160,11 +175,19 @@ func (x Sync) Poll(ctx context.Context, it *release.Item) (ItemStatus, error) {
 	if err != nil {
 		return ItemStatus{}, err
 	}
+	var writable *catalog.Clients
 	var waiting []string
 	var paused *Pause
 	for _, w := range ws {
 		if p.Restart && !restartedSince(w.obj, started) {
-			if err := a.RunResourceAction(ctx, p.App, groupOf(w), versionOf(w), w.kind, w.namespace, w.name, "restart"); err != nil {
+			if writable == nil {
+				// An error rather than Done: the Kargo may be back before the
+				// item times out, and then the restart still goes out.
+				if writable, err = x.Hub.Writable(ctx, p.Upstream); err != nil {
+					return ItemStatus{}, fmt.Errorf("配置已同步，重启未发出（%s/%s）：%w", w.kind, w.name, err)
+				}
+			}
+			if err := writable.ArgoCD.RunResourceAction(ctx, p.App, groupOf(w), versionOf(w), w.kind, w.namespace, w.name, "restart"); err != nil {
 				return ItemStatus{}, fmt.Errorf("restart %s/%s: %w", w.kind, w.name, err)
 			}
 			waiting = append(waiting, fmt.Sprintf("%s/%s: restart requested", w.kind, w.name))

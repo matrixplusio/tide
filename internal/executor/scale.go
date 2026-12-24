@@ -213,7 +213,13 @@ func (x Scale) Execute(ctx context.Context, it *release.Item) (string, error) {
 // says zero — the object says so immediately, and the release would report
 // success while the last pod is still terminating.
 func (x Scale) Poll(ctx context.Context, it *release.Item) (ItemStatus, error) {
-	p, c, err := x.parts(ctx, it)
+	// Not parts: the commit is already pushed and takes effect whether or not
+	// the upstream still has its Kargo, so its result is read either way.
+	p, err := it.ScalePayload()
+	if err != nil {
+		return ItemStatus{}, err
+	}
+	c, err := x.Hub.Named(ctx, p.Upstream)
 	if err != nil {
 		return ItemStatus{}, err
 	}

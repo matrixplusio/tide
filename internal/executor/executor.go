@@ -18,6 +18,7 @@ import (
 	"tide/internal/release"
 	"tide/internal/settings"
 	"tide/internal/store/pg"
+	"tide/internal/upstream/kargo"
 )
 
 type ItemStatus struct {
@@ -391,7 +392,19 @@ func (e *Engine) waitForDecision(ctx context.Context, ex ItemExecutor, it *relea
 		if !ok {
 			return e.PG.Releases.FinishItem(ctx, *it, release.ItemFailed, "waited too long for a decision")
 		}
-		if err := driver.Rollout(ctx, it, ActionAbort); err != nil && !errors.Is(err, ErrNotWaiting) {
+		err := driver.Rollout(ctx, it, ActionAbort)
+		if errors.Is(err, kargo.ErrNotConfigured) {
+			// Read-only: refused before anything was sent, and nobody can
+			// decide from Tide either. Trying again would hold the service
+			// for good, so the item ends here and says what was left undone.
+			if err := e.PG.Releases.MarkResumed(ctx, it.ID); err != nil {
+				return err
+			}
+			e.changed()
+			return e.PG.Releases.FinishItem(ctx, *it, release.ItemFailed,
+				fmt.Sprintf("等待决定超过 %s；上游只读，未发中止，部署端的发布仍停在半路：%v", limit, err))
+		}
+		if err != nil && !errors.Is(err, ErrNotWaiting) {
 			return fmt.Errorf("abort after waiting %s: %w", limit, err)
 		}
 		// The item is not finished here: the next poll sees the abort like
