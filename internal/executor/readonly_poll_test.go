@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"tide/internal/audit"
 	"tide/internal/catalog"
 	"tide/internal/crypto"
@@ -116,25 +118,26 @@ func (a *argoState) seen() (reads, refreshes int, writes []string) {
 // lostUpstream is a release in flight on upstream acme, whose settings the
 // test then changes underneath it.
 type lostUpstream struct {
-	t    *testing.T
-	s    *pg.Store
-	set  *settings.Store
-	hub  *catalog.Hub
-	argo *argoState
-	e    *Engine
-	id   string
+	t     *testing.T
+	s     *pg.Store
+	owner *gorm.DB
+	set   *settings.Store
+	hub   *catalog.Hub
+	argo  *argoState
+	e     *Engine
+	id    string
 }
 
 func inFlight(t *testing.T, argo *argoState, item release.ItemInput) *lostUpstream {
 	t.Helper()
-	s, _ := testdb.Setup(t)
+	s, owner := testdb.Setup(t)
 	box, err := crypto.New("ZGV2LW9ubHktZW5jcnlwdGlvbi1rZXktMzItYnl0ZXM=")
 	if err != nil {
 		t.Fatal(err)
 	}
 	set := &settings.Store{PG: s, Box: box}
 	hub := &catalog.Hub{Settings: set, PG: s}
-	u := &lostUpstream{t: t, s: s, set: set, hub: hub, argo: argo, e: &Engine{PG: s, Executors: map[string]ItemExecutor{
+	u := &lostUpstream{t: t, s: s, owner: owner, set: set, hub: hub, argo: argo, e: &Engine{PG: s, Executors: map[string]ItemExecutor{
 		release.KindScale: Scale{Hub: hub, Settings: set},
 		release.KindSync:  Sync{Hub: hub},
 	}}}
@@ -217,6 +220,32 @@ func (u *lostUpstream) poll(timeout time.Duration) release.Item {
 	return r.Items[0]
 }
 
+// startedAMinuteAgo moves the item's start by this process's clock, the one the
+// engine measures with: the database stamped it with its own, and when that one
+// runs ahead by more than the test has taken so far, even a zero timeout has not
+// passed yet. Only a start the claim wrote is moved: filling in a missing one
+// would hide that the item could never time out.
+func (u *lostUpstream) startedAMinuteAgo() {
+	u.t.Helper()
+	res := u.owner.Exec(`UPDATE release_items SET started_at = $2 WHERE release_id = $1 AND started_at IS NOT NULL`,
+		u.id, time.Now().Add(-time.Minute))
+	if res.Error != nil || res.RowsAffected != 1 {
+		u.t.Fatalf("move the start of the claimed item: %d rows, %v, want the one it was claimed with", res.RowsAffected, res.Error)
+	}
+}
+
+// pollOverdue polls an item that is past its execution timeout. The same start
+// is first held against a longer one: the timeout passed in has to decide, not
+// a fixed limit.
+func (u *lostUpstream) pollOverdue() release.Item {
+	u.t.Helper()
+	u.startedAMinuteAgo()
+	if it := u.poll(2 * time.Minute); it.Status != release.ItemExecuting {
+		u.t.Fatalf("a minute into a timeout of two the item is %s (%s), want executing", it.Status, it.Error)
+	}
+	return u.poll(30 * time.Second)
+}
+
 func input(t *testing.T, kind string, payload any) release.ItemInput {
 	t.Helper()
 	b, err := json.Marshal(payload)
@@ -279,7 +308,7 @@ func TestChangeThatNeverLandsStillTimesOutAfterKargoIsRemoved(t *testing.T) {
 	if it := u.poll(time.Hour); it.Status != release.ItemExecuting {
 		t.Fatalf("item is %s (%s), want executing", it.Status, it.Error)
 	}
-	it := u.poll(0)
+	it := u.pollOverdue()
 	if it.Status != release.ItemFailed || !strings.Contains(it.Error, "timed out") || !strings.Contains(it.Error, "现在是 2，要 3") {
 		t.Fatalf("item is %s (%s), want a timeout naming the count it waits for", it.Status, it.Error)
 	}
@@ -295,7 +324,7 @@ func TestChangeFailsNamingARemovedUpstream(t *testing.T) {
 			if it := u.poll(time.Hour); it.Status != release.ItemExecuting {
 				t.Fatalf("item is %s (%s) before its timeout, want executing", it.Status, it.Error)
 			}
-			it := u.poll(0)
+			it := u.pollOverdue()
 			if it.Status != release.ItemFailed || !strings.Contains(it.Error, `unknown upstream "acme"`) {
 				t.Fatalf("item is %s (%s), want failed naming the upstream", it.Status, it.Error)
 			}
@@ -324,7 +353,7 @@ func TestOwedRestartIsNotSentAfterKargoIsRemoved(t *testing.T) {
 	if it := u.poll(time.Hour); it.Status != release.ItemExecuting {
 		t.Fatalf("item is %s (%s) before its timeout, want executing", it.Status, it.Error)
 	}
-	it := u.poll(0)
+	it := u.pollOverdue()
 	if it.Status != release.ItemFailed || !strings.Contains(it.Error, "配置已同步，重启未发出") {
 		t.Fatalf("item is %s (%s), want failed saying what was and was not done", it.Status, it.Error)
 	}
@@ -360,9 +389,11 @@ func TestUndecidedRolloutFailsAtItsTimeoutAfterKargoIsRemoved(t *testing.T) {
 	u := inFlight(t, argo, item)
 	u.withoutKargo()
 
-	// The time to decide is the one that counts, not the execution timeout.
+	// The time to decide is the one that counts, not the execution timeout,
+	// already passed when the wait is first seen.
 	u.e.switchTimeout = 2 * time.Hour
-	if it := u.poll(0); it.Status != release.ItemExecuting || it.PausedSince == nil {
+	u.startedAMinuteAgo()
+	if it := u.poll(30 * time.Second); it.Status != release.ItemExecuting || it.PausedSince == nil {
 		t.Fatalf("item is %s (%s), paused since %v, want still waiting", it.Status, it.Error, it.PausedSince)
 	}
 
