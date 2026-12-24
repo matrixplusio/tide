@@ -93,9 +93,51 @@ describe('BatchPage on a read-only upstream', () => {
     const billing = (await screen.findByRole('checkbox', { name: /billing/ })) as HTMLInputElement
     expect(billing.checked).toBe(true)
     expect(screen.queryByRole('checkbox', { name: /cart/ })).toBeNull()
-    expect(screen.getByText(/cart/)).toBeTruthy()
+    expect(screen.getByText('cart 所在上游 acme-ro 未配置 Kargo（只读），不能变更，已跳过')).toBeTruthy()
     const urls = fetch.mock.calls.map(([u]) => String(u))
     expect(urls.some((u) => u.includes('/services/billing/') && u.includes('/candidates'))).toBe(true)
     expect(urls.filter((u) => u.includes('/services/cart/'))).toEqual([])
+  })
+
+  const reuse = async (names: string[], list: { name: string; project?: string; readOnly?: boolean }[], scopedGrants = me.scopedGrants) => {
+    localStorage.setItem('tide.batch.scope', JSON.stringify({ env: 'dev', kind: 'restart' }))
+    localStorage.setItem('tide.batch.last', JSON.stringify({ dev: { at: '2026-12-23T00:00:00Z', kind: 'restart', project: 'acme', type: '', services: names.map((service) => ({ service, sequence: '1' })) } }))
+    const services = list.map(({ name, project = 'acme', readOnly = false }) => ({ name, project, short: name, domain: 'shop', dimensions: {}, envs: { dev: { ...dep(name, readOnly), project } } }))
+    const data = { services, envOrder: ['dev'], upstreams: [], at: '2026-12-24T00:00:00Z', inFlight: {} }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 0, msg: 'ok', data }), { status: 200 })))
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/releases/batch']}>
+            <MeContext.Provider value={{ ...me, scopedGrants }}>
+              <BatchPage />
+            </MeContext.Provider>
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /复用上次/ }))
+    await screen.findByText(/已选中上次的/)
+  }
+
+  it('gives every skipped service its own reason', async () => {
+    await reuse(['billing', 'cart', 'gone', 'moved'], [{ name: 'billing' }, { name: 'cart', readOnly: true }, { name: 'moved', project: 'globex' }])
+    expect(screen.getAllByText(/已跳过/).map((x) => x.textContent)).toEqual([
+      'cart 所在上游 acme-ro 未配置 Kargo（只读），不能变更，已跳过',
+      'dev 的服务列表里没有 gone（已不在该环境、上游读取失败或你无权查看），已跳过',
+      'moved 已不属于项目 acme，已跳过',
+    ])
+    expect(screen.getByText('已选中上次的 1 个服务，目标版本请重新选择')).toBeTruthy()
+  })
+
+  it('says it is the permission when that is what is missing', async () => {
+    await reuse(['billing', 'cart'], [{ name: 'billing' }, { name: 'cart', readOnly: true }], [{ permissions: ['releases.restart'], envs: ['dev'], projects: ['globex'], types: [] }])
+    expect(screen.getAllByText(/已跳过/).map((x) => x.textContent)).toEqual(['你没有 billing 的这项操作权限，已跳过', 'cart 所在上游 acme-ro 未配置 Kargo（只读），不能变更，已跳过'])
+  })
+
+  it('says nothing about skipping when nothing was skipped', async () => {
+    await reuse(['billing', 'cart'], [{ name: 'billing' }, { name: 'cart' }])
+    expect(screen.queryByText(/已跳过/)).toBeNull()
+    expect(screen.getByText('已选中上次的 2 个服务，目标版本请重新选择')).toBeTruthy()
   })
 })

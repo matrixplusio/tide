@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { addIssue } from '../../lib/validation'
 import { requiredFields, type RequiredFields } from '../services/schema'
 import { zJira, zOptionalJira, zOptionalMinText, zOptionalText, zRequiredText } from '../../lib/validation'
+import { dimensionOptions } from '../../lib/catalog'
 import type { Dimension, Service } from '../../lib/types'
 
 export type BatchKind = 'image' | 'restart' | 'sync'
@@ -316,22 +317,37 @@ export function saveLastBatch(env: string, batch: LastBatch): void {
 
 /**
  * What reusing the last batch selects now: its services that are still
- * deployed to env in the same project, with their order but no version —
- * the version sent last time is most likely the one running now. The rest
- * are named, so nobody wonders where a service went.
+ * deployed to env in the same project and type, with their order but no
+ * version — the version sent last time is most likely the one running now.
+ * The rest are named, each with its own reason, so nobody wonders where a
+ * service went or asks for a permission that was never the problem.
  */
 export function reuseLastBatch(
   last: LastBatch,
   services: readonly Service[],
   env: string,
+  dim: Dimension | undefined,
   allowed: (s: Service) => boolean,
-): { picked: Record<string, { freight: string; sequence: string }>; missing: string[] } {
+): { picked: Record<string, { freight: string; sequence: string }>; missing: { service: string; msg: string }[] } {
+  // The type the page lands on: the last one, or the first on offer when that is gone.
+  const types = dim ? dimensionOptions(dim, services.filter((s) => s.project === last.project && s.envs[env])).map(([v]) => v) : []
+  const type = types.includes(last.type) ? last.type : (types[0] ?? '')
+  const skipped = (service: string, s: Service | undefined): string | undefined => {
+    const dep = s?.envs[env]
+    // The list is already cut to what the viewer may see, so absent is all that is known.
+    if (!s || !dep) return i18n.t('batch.reuseNotListed', { service, env })
+    if (dep.readOnly) return i18n.t('batch.reuseReadOnly', { service, upstream: dep.upstream })
+    if ((s.project ?? '') !== last.project) return i18n.t('batch.reuseOtherProject', { service, project: last.project })
+    if (dim && s.dimensions?.[dim.key] !== type) return i18n.t('batch.reuseOtherType', { service, what: dim.name })
+    if (!allowed(s)) return i18n.t('batch.reuseNotAllowed', { service })
+    return undefined
+  }
   const picked: Record<string, { freight: string; sequence: string }> = {}
-  const missing: string[] = []
+  const missing: { service: string; msg: string }[] = []
   for (const x of last.services) {
-    const s = services.find((y) => y.name === x.service)
-    if (s && s.envs[env] && !s.envs[env]?.readOnly && (s.project ?? '') === last.project && allowed(s)) picked[s.name] = { freight: '', sequence: x.sequence }
-    else missing.push(x.service)
+    const msg = skipped(x.service, services.find((y) => y.name === x.service))
+    if (msg === undefined) picked[x.service] = { freight: '', sequence: x.sequence }
+    else missing.push({ service: x.service, msg })
   }
   return { picked, missing }
 }

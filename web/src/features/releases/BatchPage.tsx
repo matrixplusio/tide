@@ -75,7 +75,7 @@ export function BatchPage() {
   // Restored from the last batch; each value still has to be on offer, or the default applies.
   const [saved] = useState(loadBatchScope)
   // Services the last reuse could not bring back; null when nothing was reused.
-  const [reused, setReused] = useState<{ count: number; missing: string[] } | null>(null)
+  const [reused, setReused] = useState<{ count: number; missing: { service: string; msg: string }[] } | null>(null)
   const [env, setEnvState] = useState(saved.env && envs.some((e) => e.name === saved.env) ? saved.env : (envs[0]?.name ?? ''))
   const kinds = KINDS.filter(([k]) => canEnv(me, KIND_PERMISSION[k], env))
   const [kind, setKindState] = useState<BatchKind>(saved.kind ?? 'image')
@@ -186,7 +186,7 @@ export function BatchPage() {
   const last = useMemo(() => loadLastBatch(env), [env])
   const onReuse = () => {
     if (!last) return
-    const { picked, missing } = reuseLastBatch(last, all, env, (s) =>
+    const { picked, missing } = reuseLastBatch(last, all, env, dim, (s) =>
       canService(me, KIND_PERMISSION[last.kind], env, s.project || undefined, dim ? s.dimensions?.[dim.key] : undefined),
     )
     setKindState(last.kind)
@@ -319,8 +319,8 @@ export function BatchPage() {
               <div className="fhint" role="status">
                 <div className="green">{t('batch.reused', { count: reused.count })}</div>
                 {reused.missing.map((x) => (
-                  <div key={x} className="red">
-                    {t('batch.reuseMissing', { service: x })}
+                  <div key={x.service} className="red">
+                    {x.msg}
                   </div>
                 ))}
               </div>

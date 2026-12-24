@@ -215,13 +215,34 @@ describe('batch memory', () => {
     expect(loadLastBatch('prod')?.project).toEqual('globex')
     expect(loadLastBatch('dev')).toBeUndefined()
     const all = [svc('a', 'acme', 'backend'), svc('b', 'acme', 'backend'), svc('gateway', 'globex', 'backend'), svc('c', 'acme', 'backend')]
-    const { picked, missing } = reuseLastBatch(last, all, 'qa', (s) => s.name !== 'c')
+    const { picked, missing } = reuseLastBatch(last, all, 'qa', role, (s) => s.name !== 'c')
     expect(picked).toEqual({ a: { freight: '', sequence: '1' }, b: { freight: '', sequence: '2' } })
-    expect(missing).toEqual(['gone', 'gateway', 'c'])
+    expect(missing).toEqual([
+      { service: 'gone', msg: 'qa 的服务列表里没有 gone（已不在该环境、上游读取失败或你无权查看），已跳过' },
+      { service: 'gateway', msg: 'gateway 已不属于项目 acme，已跳过' },
+      { service: 'c', msg: '你没有 c 的这项操作权限，已跳过' },
+    ])
     // A service whose upstream lost its Kargo cannot be released: named, not picked.
     const ro = { ...svc('b', 'acme', 'backend'), envs: { qa: { env: 'qa', upstream: 'acme', readOnly: true } as never } }
-    expect(reuseLastBatch(last, [all[0]!, ro], 'qa', () => true)).toEqual({ picked: { a: { freight: '', sequence: '1' } }, missing: ['b', 'gone', 'gateway', 'c'] })
+const again = reuseLastBatch(last, [all[0]!, ro], 'qa', role, () => true)
+    expect(again.picked).toEqual({ a: { freight: '', sequence: '1' } })
+    expect(again.missing[0]).toEqual({ service: 'b', msg: 'b 所在上游 acme 未配置 Kargo（只读），不能变更，已跳过' })
+    expect(again.missing.slice(1).some((x) => x.msg.includes('只读'))).toBe(false)
     localStorage.setItem('tide.batch.last', JSON.stringify({ qa: { ...last, services: [{ service: 'a', sequence: 'x' }] } }))
     expect(loadLastBatch('qa')).toBeUndefined()
+  })
+
+  // Read-only is the reason that matters even when others hold as well:
+  // moving it back or granting a permission would not make it releasable.
+  it('names read-only first, and a service of another type instead of counting it', () => {
+    const last = { at: '2026-10-15T11:00:00Z', kind: 'restart' as const, project: 'acme', type: 'backend', services: [{ service: 'a', sequence: '1' }, { service: 'web', sequence: '1' }, { service: 'ro', sequence: '1' }] }
+    const ro = { ...svc('ro', 'globex', 'frontend'), envs: { qa: { env: 'qa', upstream: 'acme', readOnly: true } as never } }
+    const { picked, missing } = reuseLastBatch(last, [svc('a', 'acme', 'backend'), svc('web', 'acme', 'frontend'), ro], 'qa', role, (s) => s.name === 'a')
+    expect(Object.keys(picked)).toEqual(['a'])
+    expect(missing.map((x) => x.msg)).toEqual(['web 的类型和这一批不同，已跳过', 'ro 所在上游 acme 未配置 Kargo（只读），不能变更，已跳过'])
+    // The type is gone from the catalogue: the page lands on the first one left.
+    const renamed = { ...role, values: [{ value: 'be', name: '后端' }] }
+    expect(Object.keys(reuseLastBatch(last, [svc('a', 'acme', 'be')], 'qa', renamed, () => true).picked)).toEqual(['a'])
+    expect(reuseLastBatch({ ...last, services: [{ service: 'a', sequence: '1' }] }, [svc('a', 'acme', 'backend')], 'qa', undefined, () => true).missing).toEqual([])
   })
 })
