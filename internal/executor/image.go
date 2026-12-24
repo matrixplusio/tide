@@ -36,7 +36,7 @@ func (x Image) Validate(ctx context.Context, it *release.Item) error {
 	if err != nil {
 		return err
 	}
-	c, err := x.Hub.Named(ctx, p.Upstream)
+	c, err := x.Hub.Writable(ctx, p.Upstream)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (x Image) Validate(ctx context.Context, it *release.Item) error {
 		if p.App == "" {
 			return errors.New("rollback names no Application, so the kept previous version cannot be checked")
 		}
-		kept, err := RetainedOf(ctx, c, p.App)
+		kept, err := RetainedOf(ctx, c.Clients, p.App)
 		if err != nil {
 			return fmt.Errorf("check the kept previous version: %w", err)
 		}
@@ -140,7 +140,7 @@ func (x Image) Execute(ctx context.Context, it *release.Item) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	c, err := x.Hub.Named(ctx, p.Upstream)
+	c, err := x.Hub.Writable(ctx, p.Upstream)
 	if err != nil {
 		return "", err
 	}

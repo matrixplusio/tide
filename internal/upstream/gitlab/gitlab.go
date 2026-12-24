@@ -21,17 +21,30 @@ import (
 	"tide/internal/upstream/repo"
 )
 
+// Client reads the repository; what it sends that is not a GET is refused.
 type Client struct {
-	BaseURL string
+	baseURL string
 	// Project is the path with namespace, e.g. "devops/k8s-pipelines".
 	Project string
-	Token   string
-	HTTP    *http.Client
+	token   string
+	http    *http.Client
 }
 
 func New(baseURL, project, token string, insecure bool) *Client {
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Project: project, Token: token,
-		HTTP: upstream.NewHTTPClient(insecure)}
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), Project: project, token: token,
+		http: upstream.ReadOnly(upstream.NewHTTPClient(insecure), repo.ErrReadOnly, nil)}
+}
+
+type reader = Client
+
+// Writer is a Client that may also commit. Only catalog.Writer opens one, so
+// a commit needs an upstream that takes changes.
+type Writer struct{ *reader }
+
+func NewWriter(baseURL, project, token string, insecure bool) *Writer {
+	c := New(baseURL, project, token, insecure)
+	c.http = upstream.NewHTTPClient(insecure)
+	return &Writer{c}
 }
 
 // ErrNotConfigured means nobody has said where to push yet.
@@ -39,10 +52,10 @@ var ErrNotConfigured = errors.New("no pipeline repository configured")
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	h := http.Header{}
-	if c.Token != "" {
-		h.Set("PRIVATE-TOKEN", c.Token)
+	if c.token != "" {
+		h.Set("PRIVATE-TOKEN", c.token)
 	}
-	return upstream.DoJSON(ctx, c.HTTP, method, c.BaseURL+"/api/v4"+path, h, in, out)
+	return upstream.DoJSON(ctx, c.http, method, c.baseURL+"/api/v4"+path, h, in, out)
 }
 
 // p escapes a project path with namespace ("group/repo") into the single
@@ -143,7 +156,7 @@ const maxPages = 50
 
 // Push implements repo.Pusher: work out whether the branch and each file
 // already exist, then write them all in one commit.
-func (c *Client) Push(ctx context.Context, branch, message string, files []repo.File, prune []string) (*repo.Commit, error) {
+func (c *Writer) Push(ctx context.Context, branch, message string, files []repo.File, prune []string) (*repo.Commit, error) {
 	if len(files) == 0 {
 		return nil, errors.New("nothing to commit")
 	}
@@ -200,7 +213,7 @@ func (c *Client) Push(ctx context.Context, branch, message string, files []repo.
 
 // commit sends the whole set as one commit. startBranch creates the branch
 // when it does not exist; pass the default branch's name.
-func (c *Client) commit(ctx context.Context, project, branch, startBranch, message string, actions []Action) (*Commit, error) {
+func (c *Writer) commit(ctx context.Context, project, branch, startBranch, message string, actions []Action) (*Commit, error) {
 	if len(actions) == 0 {
 		return nil, errors.New("nothing to commit")
 	}
@@ -247,7 +260,7 @@ func (c *Client) BranchExists(ctx context.Context, project, branch string) (bool
 	return false, err
 }
 
-// Whoami implements repo.Pusher.
+// Whoami implements repo.Reader.
 func (c *Client) Whoami(ctx context.Context) (*repo.Identity, error) {
 	var me struct {
 		Username string `json:"username"`

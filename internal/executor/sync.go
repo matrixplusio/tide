@@ -28,7 +28,7 @@ func syncPayload(it *release.Item) (*release.SyncPayload, error) {
 	return &p, nil
 }
 
-func (x Sync) clients(ctx context.Context, it *release.Item) (*release.SyncPayload, *catalog.Clients, error) {
+func (x Sync) clients(ctx context.Context, it *release.Item) (*release.SyncPayload, *catalog.Writer, error) {
 	p, err := syncPayload(it)
 	if err != nil {
 		return nil, nil, err
@@ -58,7 +58,7 @@ func (x Sync) Validate(ctx context.Context, it *release.Item) error {
 			return fmt.Errorf("stage %s has promotion %s running; sync after it finishes", p.Stage, stage.Status.CurrentPromotion.Name)
 		}
 	}
-	ws, err := observeWorkloads(ctx, c.ArgoCD, p.App, p.Workloads)
+	ws, err := observeWorkloads(ctx, c.Clients.ArgoCD, p.App, p.Workloads)
 	if err != nil {
 		return err
 	}
@@ -175,7 +175,7 @@ func (x Sync) Poll(ctx context.Context, it *release.Item) (ItemStatus, error) {
 	if err != nil {
 		return ItemStatus{}, err
 	}
-	var writable *catalog.Clients
+	var writable *catalog.Writer
 	var waiting []string
 	var paused *Pause
 	for _, w := range ws {

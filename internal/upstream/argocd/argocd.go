@@ -16,22 +16,51 @@ import (
 	"tide/internal/upstream"
 )
 
+// Client reads. Its address, token and transport are its own: with them,
+// whoever holds a read-only upstream could send it anything.
 type Client struct {
-	BaseURL string
-	Token   string
-	HTTP    *http.Client
+	baseURL string
+	token   string
+	http    *http.Client
 }
 
 func New(baseURL, token string, insecure bool) *Client {
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: upstream.NewHTTPClient(insecure)}
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), token: token, http: upstream.NewHTTPClient(insecure)}
 }
 
+// NewReadOnly is New for an upstream nothing may change: a request that would
+// change it, or make it re-read git, fails with why and is not sent. See
+// RefreshPushed for the one that is.
+func NewReadOnly(baseURL, token string, insecure bool, why error) *Client {
+	c := New(baseURL, token, insecure)
+	c.http = upstream.ReadOnly(c.http, why, func(r *http.Request) bool {
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		return err != nil || q.Has(refreshParam) && r.Context().Value(pushedKey{}) == nil
+	})
+	return c
+}
+
+// reader embeds Client under a name other packages cannot set.
+type reader = Client
+
+// Writer is a Client that may also change what it talks to. It is opened with
+// the address and token, never made out of a Client, so holding a Client is
+// no way to one. Only catalog opens them; Hub.Writable hands them out.
+type Writer struct{ *reader }
+
+func NewWriter(baseURL, token string, insecure bool) *Writer {
+	return &Writer{New(baseURL, token, insecure)}
+}
+
+// Reader is the same connection without the methods that change things.
+func (c *Writer) Reader() *Client { return c.reader }
+
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
-	u := c.BaseURL + path
+	u := c.baseURL + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	return upstream.DoJSON(ctx, c.HTTP, http.MethodGet, u, http.Header{"Authorization": {"Bearer " + c.Token}}, nil, out)
+	return upstream.DoJSON(ctx, c.http, http.MethodGet, u, http.Header{"Authorization": {"Bearer " + c.token}}, nil, out)
 }
 
 type ObjectMeta struct {
@@ -187,13 +216,13 @@ func (c *Client) Resource(ctx context.Context, app, group, version, kind, namesp
 // RunResourceAction runs a resource action (e.g. the built-in "restart" on
 // Deployment / StatefulSet / DaemonSet). The token needs Argo CD RBAC
 // "applications, action/<group>/<kind>/<action>".
-func (c *Client) RunResourceAction(ctx context.Context, app, group, version, kind, namespace, name, action string) error {
+func (c *Writer) RunResourceAction(ctx context.Context, app, group, version, kind, namespace, name, action string) error {
 	body := map[string]string{
 		"name": app, "namespace": namespace, "resourceName": name,
 		"version": version, "kind": kind, "group": group, "action": action,
 	}
-	return upstream.DoJSON(ctx, c.HTTP, http.MethodPost, c.BaseURL+"/api/v1/applications/"+url.PathEscape(app)+"/resource/actions/v2",
-		http.Header{"Authorization": {"Bearer " + c.Token}}, body, nil)
+	return upstream.DoJSON(ctx, c.http, http.MethodPost, c.baseURL+"/api/v1/applications/"+url.PathEscape(app)+"/resource/actions/v2",
+		http.Header{"Authorization": {"Bearer " + c.token}}, body, nil)
 }
 
 // ManagedResource is one resource Argo CD compares for an Application. The
@@ -213,10 +242,24 @@ type ManagedResource struct {
 	Hook                bool   `json:"hook"`
 }
 
-// Refresh asks Argo CD to re-read git for the Application (asynchronous).
+// refreshParam makes a GET of an Application re-read git and render it again:
+// work for Argo CD, asked for without a write.
+const refreshParam = "refresh"
+
+type pushedKey struct{}
+
+// Refresh asks Argo CD to re-read git for the Application (asynchronous). A
+// read-only upstream is not asked.
 func (c *Client) Refresh(ctx context.Context, app string) error {
 	var out map[string]any
-	return c.get(ctx, "/api/v1/applications/"+url.PathEscape(app), url.Values{"refresh": {"normal"}}, &out)
+	return c.get(ctx, "/api/v1/applications/"+url.PathEscape(app), url.Values{refreshParam: {"normal"}}, &out)
+}
+
+// RefreshPushed is Refresh for a commit that Tide has already pushed. The one
+// refresh a read-only upstream still gets: it changes nothing the commit does
+// not already, and without it a scale that took effect is recorded as failed.
+func (c *Client) RefreshPushed(ctx context.Context, app string) error {
+	return c.Refresh(context.WithValue(ctx, pushedKey{}, true), app)
 }
 
 func (c *Client) ManagedResources(ctx context.Context, app string) ([]ManagedResource, error) {
@@ -230,10 +273,10 @@ func (c *Client) ManagedResources(ctx context.Context, app string) ([]ManagedRes
 // Sync starts a sync of the Application to revision. Prune deletes
 // resources git no longer renders. The token needs Argo CD RBAC
 // "applications, sync".
-func (c *Client) Sync(ctx context.Context, app, revision string, prune bool) error {
+func (c *Writer) Sync(ctx context.Context, app, revision string, prune bool) error {
 	body := map[string]any{"name": app, "revision": revision, "prune": prune}
-	return upstream.DoJSON(ctx, c.HTTP, http.MethodPost, c.BaseURL+"/api/v1/applications/"+url.PathEscape(app)+"/sync",
-		http.Header{"Authorization": {"Bearer " + c.Token}}, body, nil)
+	return upstream.DoJSON(ctx, c.http, http.MethodPost, c.baseURL+"/api/v1/applications/"+url.PathEscape(app)+"/sync",
+		http.Header{"Authorization": {"Bearer " + c.token}}, body, nil)
 }
 
 type Event struct {
@@ -268,12 +311,12 @@ func (c *Client) Logs(ctx context.Context, app, namespace, pod, container string
 		q.Set("container", container)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		c.BaseURL+"/api/v1/applications/"+url.PathEscape(app)+"/logs?"+q.Encode(), nil)
+		c.baseURL+"/api/v1/applications/"+url.PathEscape(app)+"/logs?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	resp, err := c.HTTP.Do(req)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
 	}

@@ -37,6 +37,10 @@ func (d *ConfigDiff) Deletes() int {
 // DiffConfig compares git with the cluster for d's Application. refresh asks
 // Argo CD to re-read git first (a commit pushed seconds ago) and waits a few
 // seconds for it.
+//
+// A read-only upstream is compared but never refreshed: re-reading git makes
+// Argo CD render the Application again, and anyone who may look here could
+// ask for that without limit.
 func DiffConfig(ctx context.Context, hub *catalog.Hub, d *catalog.Deployment, refresh bool) (*ConfigDiff, error) {
 	c, err := hub.Named(ctx, d.Upstream)
 	if err != nil {
@@ -46,7 +50,7 @@ func DiffConfig(ctx context.Context, hub *catalog.Hub, d *catalog.Deployment, re
 	if err != nil {
 		return nil, err
 	}
-	if refresh {
+	if refresh && c.Kargo.Configured() {
 		if app, err = refreshApp(ctx, c.ArgoCD, app); err != nil {
 			return nil, err
 		}

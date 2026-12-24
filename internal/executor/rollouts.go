@@ -247,7 +247,7 @@ func appWorkloads(app *argocd.Application) []release.Workload {
 
 // actOnRollouts applies action to every Rollout of app. next and full need a
 // rollout that is waiting; abort works on one still in progress too.
-func actOnRollouts(ctx context.Context, c *catalog.Clients, app string, action RolloutAction) error {
+func actOnRollouts(ctx context.Context, c *catalog.Writer, app string, action RolloutAction) error {
 	name, ok := action.argoAction()
 	if !ok {
 		return fmt.Errorf("unknown rollout action %q", action)

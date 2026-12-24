@@ -41,6 +41,17 @@ func TestNothingIsPushedWhileItsUpstreamIsUnreachable(t *testing.T) {
 	}
 }
 
+// Only a catalog that says the upstream has a Kargo lets a push through.
+func TestAnUpstreamTheCatalogDoesNotKnowIsReadOnly(t *testing.T) {
+	snap := &catalog.Snapshot{Upstreams: []catalog.UpstreamStatus{{Name: "acme", KargoConfigured: true}, {Name: "globex"}}}
+	if readOnly(snap, "acme") {
+		t.Error("acme has a Kargo")
+	}
+	if !readOnly(snap, "globex") || !readOnly(snap, "initech") || !readOnly(nil, "acme") {
+		t.Error("without a Kargo, not in the catalog, or without a catalog: all read-only")
+	}
+}
+
 // Two upstreams pushing to one repository and branch must sit in directories
 // neither of which contains the other, or a full push for one prunes the
 // other's pipelines.

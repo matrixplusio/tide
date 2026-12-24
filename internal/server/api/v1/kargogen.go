@@ -265,7 +265,14 @@ func (a *API) pushKargo(c *gin.Context) {
 	if message == "" {
 		message = defaultCommitMessage(domain, project, res)
 	}
-	commit, err := pushTo(cfg).Push(ctx, cfg.Branch, message, out, pruneScope(prefix, domain, project, res))
+	// By the settings, like every other change, not only by the catalog the
+	// pipeline was generated from.
+	w, err := a.Hub.Writable(ctx, target.upstream)
+	if err != nil {
+		respond.Fail(c, err)
+		return
+	}
+	commit, err := w.Pipelines(cfg).Push(ctx, cfg.Branch, message, out, pruneScope(prefix, domain, project, res))
 	if err != nil {
 		respond.Fail(c, err)
 		return
@@ -278,17 +285,18 @@ func (a *API) pushKargo(c *gin.Context) {
 	respond.OK(c, gin.H{"commit": commit, "branch": cfg.Branch, "files": len(out), "result": res, "upstream": target.upstream})
 }
 
-// readOnly reports whether upstream was built without a Kargo.
+// readOnly reports whether upstream was built without a Kargo. One the
+// catalog does not know counts as read-only: only an answer allows a push.
 func readOnly(snap *catalog.Snapshot, upstream string) bool {
 	if snap == nil {
-		return false
+		return true
 	}
 	for _, u := range snap.Upstreams {
 		if u.Name == upstream {
 			return !u.KargoConfigured
 		}
 	}
-	return false
+	return true
 }
 
 // unreachable names upstream if its Argo CD did not answer while this
@@ -349,18 +357,19 @@ func defaultCommitMessage(domain, project string, res kargogen.Result) string {
 	return i18n.T(i18n.Default, "kargogen.commitMessage", what, res.Warehouses, res.Stages)
 }
 
-// appsRepoClient is pushTo for the manifest repository, which has its own
+// appsRepoClient is pipelineRepoClient for the manifest repository, which has its own
 // credentials on purpose: which repositories Tide can write is meant to be
 // readable off one page, not inherited.
-func appsRepoClient(cfg settings.AppsRepo) pusher.Pusher {
+func appsRepoClient(cfg settings.AppsRepo) pusher.Reader {
 	if cfg.Host() == settings.ProviderGitea {
 		return gitea.New(cfg.BaseURL, cfg.Project, cfg.Token, false)
 	}
 	return gitlab.New(cfg.BaseURL, cfg.Project, cfg.Token, false)
 }
 
-// pushTo picks the client for the configured host.
-func pushTo(cfg settings.PipelineRepo) pusher.Pusher {
+// pipelineRepoClient reads the configured host; committing to it takes a
+// catalog.Writer.
+func pipelineRepoClient(cfg settings.PipelineRepo) pusher.Reader {
 	if cfg.Host() == settings.ProviderGitea {
 		return gitea.New(cfg.BaseURL, cfg.Project, cfg.Token, false)
 	}
@@ -400,7 +409,7 @@ func (a *API) kargoRepoIdentity(c *gin.Context) {
 	}
 	tctx, cancel := context.WithTimeout(ctx, upstreamTimeout)
 	defer cancel()
-	id, err := pushTo(cfg).Whoami(tctx)
+	id, err := pipelineRepoClient(cfg).Whoami(tctx)
 	if err != nil {
 		// Not a failure of the page: the settings are there, the host is not
 		// answering. Saying so beats an error state over the whole form.

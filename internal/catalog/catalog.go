@@ -24,8 +24,11 @@ import (
 	"tide/internal/settings"
 	"tide/internal/store/pg"
 	"tide/internal/upstream/argocd"
+	"tide/internal/upstream/gitea"
+	"tide/internal/upstream/gitlab"
 	"tide/internal/upstream/kargo"
 	"tide/internal/upstream/registry"
+	"tide/internal/upstream/repo"
 )
 
 // cacheTTL is how long a snapshot is served without anybody going back to the
@@ -61,6 +64,51 @@ type Clients struct {
 	// Expiry is when this upstream's credentials were said to stop working.
 	// Dates only — the tokens stay in the clients that use them.
 	Expiry settings.CredentialDates
+
+	writer *Writer // nil on a read-only upstream; see Hub.Writable
+}
+
+// Writer is an upstream that takes changes: its Clients, with ArgoCD and
+// Kargo replaced by the ones that can make them. Holding one is the proof
+// that Hub.Writable was asked; nothing else hands one out.
+type Writer struct {
+	*Clients
+	ArgoCD *argocd.Writer
+	Kargo  *kargo.Writer
+}
+
+// Manifests commits to the repository the clusters are applied from, and
+// Pipelines to the one the generated Kargo pipelines live in. On Writer
+// because neither knows which upstream a commit is for: asking for one is
+// what shows that Writable was asked.
+func (w *Writer) Manifests(cfg settings.AppsRepo) repo.Pusher {
+	if !w.built() {
+		return noPusher{}
+	}
+	if cfg.Host() == settings.ProviderGitea {
+		return gitea.NewWriter(cfg.BaseURL, cfg.Project, cfg.Token, false)
+	}
+	return gitlab.NewWriter(cfg.BaseURL, cfg.Project, cfg.Token, false)
+}
+
+func (w *Writer) Pipelines(cfg settings.PipelineRepo) repo.Pusher {
+	if !w.built() {
+		return noPusher{}
+	}
+	if cfg.Host() == settings.ProviderGitea {
+		return gitea.NewWriter(cfg.BaseURL, cfg.Project, cfg.Token, false)
+	}
+	return gitlab.NewWriter(cfg.BaseURL, cfg.Project, cfg.Token, false)
+}
+
+// built says whether w came from Build. These two read nothing else of w, so
+// a nil or made-up Writer would commit as well as a real one.
+func (w *Writer) built() bool { return w != nil && w.Clients != nil && w.writer == w }
+
+type noPusher struct{}
+
+func (noPusher) Push(context.Context, string, string, []repo.File, []string) (*repo.Commit, error) {
+	return nil, kargo.ErrNotConfigured
 }
 
 type Deployment struct {
@@ -266,6 +314,18 @@ const (
 
 var ErrNoUpstreams = errors.New("no upstreams configured")
 
+// ErrUnknownUpstream: the settings hold no upstream of that name, removed or
+// renamed since whatever names it was recorded.
+var ErrUnknownUpstream = errors.New("unknown upstream")
+
+// UnknownUpstreamError is ErrUnknownUpstream with the name asked for.
+type UnknownUpstreamError struct{ Name string }
+
+func (e *UnknownUpstreamError) Error() string {
+	return fmt.Sprintf("%v %q", ErrUnknownUpstream, e.Name)
+}
+func (e *UnknownUpstreamError) Unwrap() error { return ErrUnknownUpstream }
+
 // Reset drops this replica's clients and snapshot. Callers that changed
 // something other replicas must see bump ScopeCatalog in their transaction;
 // this only handles the replica doing the work.
@@ -316,12 +376,23 @@ func (h *Hub) load(ctx context.Context, gen int64) (map[string]*Clients, []strin
 
 // Build creates clients for one upstream serving envs.
 func Build(u settings.Upstream, envs []string) *Clients {
-	return &Clients{
+	kw := kargo.NewWriter(u.KargoURL, u.KargoToken, u.InsecureTLS)
+	c := &Clients{
 		Name: u.Name, Envs: envs, Grafana: u.GrafanaURL, Expiry: u.CredentialDates(),
-		Kargo:    kargo.New(u.KargoURL, u.KargoToken, u.InsecureTLS),
-		ArgoCD:   argocd.New(u.ArgoCDURL, u.ArgoCDToken, u.InsecureTLS),
+		Kargo:    kw.Reader(),
 		Registry: registry.New(u.RegistryURL, u.RegistryUser, u.RegistryToken, u.InsecureTLS),
 	}
+	// Without a Kargo nothing that can write is made at all. The Kargo client
+	// needs no more: without an address it sends no request.
+	if !c.Kargo.Configured() {
+		c.ArgoCD = argocd.NewReadOnly(u.ArgoCDURL, u.ArgoCDToken, u.InsecureTLS,
+			fmt.Errorf("upstream %s: %w", u.Name, kargo.ErrNotConfigured))
+		return c
+	}
+	aw := argocd.NewWriter(u.ArgoCDURL, u.ArgoCDToken, u.InsecureTLS)
+	c.ArgoCD = aw.Reader()
+	c.writer = &Writer{Clients: c, ArgoCD: aw, Kargo: kw}
+	return c
 }
 
 // ClientsFor returns the upstream serving env.
@@ -346,15 +417,15 @@ func (h *Hub) ClientsFor(ctx context.Context, env string) (*Clients, error) {
 // through a Kargo Stage, so a read-only upstream refuses here — including a
 // release planned while it still had a Kargo and run after it was removed,
 // which no check at creation time can catch.
-func (h *Hub) Writable(ctx context.Context, name string) (*Clients, error) {
+func (h *Hub) Writable(ctx context.Context, name string) (*Writer, error) {
 	c, err := h.Named(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	if !c.Kargo.Configured() {
+	if c.writer == nil {
 		return nil, fmt.Errorf("upstream %s: %w", name, kargo.ErrNotConfigured)
 	}
-	return c, nil
+	return c.writer, nil
 }
 
 func (h *Hub) Named(ctx context.Context, name string) (*Clients, error) {
@@ -368,7 +439,7 @@ func (h *Hub) Named(ctx context.Context, name string) (*Clients, error) {
 	}
 	c, ok := cs[name]
 	if !ok {
-		return nil, fmt.Errorf("unknown upstream %q", name)
+		return nil, &UnknownUpstreamError{Name: name}
 	}
 	return c, nil
 }

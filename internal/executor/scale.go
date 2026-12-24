@@ -27,7 +27,7 @@ type Scale struct {
 
 func (Scale) Kind() string { return release.KindScale }
 
-func (x Scale) parts(ctx context.Context, it *release.Item) (*release.ScalePayload, *catalog.Clients, error) {
+func (x Scale) parts(ctx context.Context, it *release.Item) (*release.ScalePayload, *catalog.Writer, error) {
 	p, err := it.ScalePayload()
 	if err != nil {
 		return nil, nil, err
@@ -56,13 +56,13 @@ func (x Scale) Validate(ctx context.Context, it *release.Item) error {
 				p.Stage, stage.Status.CurrentPromotion.Name)
 		}
 	}
-	if err := x.noAutoscaler(ctx, c, p); err != nil {
+	if err := x.noAutoscaler(ctx, c.Clients, p); err != nil {
 		return err
 	}
 	// Checked again here, not only when the release was built: a budget can
 	// land in the repository between the two, and the whole harm is in the
 	// commit this executor is about to make.
-	if pdb, err := plan.BlockingPDB(ctx, c, p.App, p.To); err != nil {
+	if pdb, err := plan.BlockingPDB(ctx, c.Clients, p.App, p.To); err != nil {
 		return err
 	} else if pdb != "" {
 		return fmt.Errorf("PodDisruptionBudget/%s would forbid evicting any of %d replicas, so no node could be drained; change the budget first",
@@ -159,15 +159,9 @@ func (x Scale) manifest(ctx context.Context, p *release.ScalePayload) (settings.
 	return cfg, doc, nil
 }
 
-// client speaks to the manifest repository. Reading and writing are the same
-// client: a read from one host and a write to another would be a configuration
-// mistake nobody could see in the result.
-type client interface {
-	Read(ctx context.Context, ref, path string) (string, error)
-	Push(ctx context.Context, branch, message string, files []repo.File, prune []string) (*repo.Commit, error)
-}
-
-func (x Scale) client(cfg settings.AppsRepo) client {
+// client reads the manifest repository; catalog.Writer.Manifests commits to
+// the same one, from the same settings.
+func (x Scale) client(cfg settings.AppsRepo) repo.Reader {
 	if cfg.Host() == settings.ProviderGitea {
 		return gitea.New(cfg.BaseURL, cfg.Project, cfg.Token, false)
 	}
@@ -176,7 +170,7 @@ func (x Scale) client(cfg settings.AppsRepo) client {
 
 // Execute writes the new count. One commit, one number.
 func (x Scale) Execute(ctx context.Context, it *release.Item) (string, error) {
-	p, _, err := x.parts(ctx, it)
+	p, w, err := x.parts(ctx, it)
 	if err != nil {
 		return "", err
 	}
@@ -200,7 +194,7 @@ func (x Scale) Execute(ctx context.Context, it *release.Item) (string, error) {
 		return "", err
 	}
 	msg := fmt.Sprintf("调整副本数：%s 的 %s 环境 %d → %d", p.Service, p.Env, p.From, p.To)
-	commit, err := x.client(cfg).Push(ctx, cfg.Branch, msg, []repo.File{{Path: p.Path, Content: text}}, nil)
+	commit, err := w.Manifests(cfg).Push(ctx, cfg.Branch, msg, []repo.File{{Path: p.Path, Content: text}}, nil)
 	if err != nil {
 		return "", err
 	}
@@ -225,7 +219,7 @@ func (x Scale) Poll(ctx context.Context, it *release.Item) (ItemStatus, error) {
 	}
 	// Ask Argo CD to look at git now; otherwise the wait is however long the
 	// reconciliation interval happens to be, which reads as a stuck release.
-	if err := c.ArgoCD.Refresh(ctx, p.App); err != nil {
+	if err := c.ArgoCD.RefreshPushed(ctx, p.App); err != nil {
 		return ItemStatus{}, err
 	}
 	w := p.Workload

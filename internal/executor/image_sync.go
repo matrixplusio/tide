@@ -149,9 +149,15 @@ func (x Image) syncThenRollout(ctx context.Context, c *catalog.Clients, p *relea
 		// whoever reads this know the cluster and git now disagree.
 		return ItemStatus{Done: true, Error: "not synced: " + refused + ". The new tag is committed but nothing was applied; create a new release"}, nil
 	}
+	// Asked again here: c was fetched when this poll began, and the upstream
+	// may have become read-only since.
+	w, err := x.Hub.Writable(ctx, p.Upstream)
+	if err != nil {
+		return ItemStatus{}, err
+	}
 	// Pinned to the revision just compared, so a commit landing between the
 	// comparison and the sync is not applied unseen.
-	if err := c.ArgoCD.Sync(ctx, p.App, diff.Revision, prune); err != nil {
+	if err := w.ArgoCD.Sync(ctx, p.App, diff.Revision, prune); err != nil {
 		return ItemStatus{}, err
 	}
 	return ItemStatus{Waiting: "Argo CD sync requested"}, nil

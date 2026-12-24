@@ -30,7 +30,7 @@ func TestPushSendsOneCommitForEveryFile(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "devops/k8s-pipelines", "glpat-x", false)
+	c := NewWriter(srv.URL, "devops/k8s-pipelines", "glpat-x", false)
 	commit, err := c.commit(context.Background(), c.Project, "kargo", "", "update", []Action{
 		{Action: "create", FilePath: "trade/project.yaml", Content: "a"},
 		{Action: "update", FilePath: "trade/stages.yaml", Content: "b"},
@@ -71,7 +71,7 @@ func TestPushCreatesTheBranchWhenAsked(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "g/r", "t", false)
+	c := NewWriter(srv.URL, "g/r", "t", false)
 	_, err := c.commit(context.Background(), c.Project, "kargo", "main", "m",
 		[]Action{{Action: "create", FilePath: "a.yaml", Content: "x"}})
 	if err != nil {
@@ -83,7 +83,7 @@ func TestPushCreatesTheBranchWhenAsked(t *testing.T) {
 }
 
 func TestPushRefusesAnEmptyCommit(t *testing.T) {
-	if _, err := New("https://gitlab", "g/r", "t", false).Push(context.Background(), "b", "m", nil, nil); err == nil {
+	if _, err := NewWriter("https://gitlab", "g/r", "t", false).Push(context.Background(), "b", "m", nil, nil); err == nil {
 		t.Fatal("an empty commit was accepted")
 	}
 }
@@ -179,7 +179,7 @@ func TestPushChoosesCreateOrUpdatePerFile(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	commit, err := New(srv.URL, "g/r", "t", false).Push(context.Background(), "kargo", "m", []repo.File{
+	commit, err := NewWriter(srv.URL, "g/r", "t", false).Push(context.Background(), "kargo", "m", []repo.File{
 		{Path: "trade/project.yaml", Content: "a"},
 		{Path: "trade/stages.yaml", Content: "b"},
 	}, nil)
@@ -225,7 +225,7 @@ func TestPushIntoAMissingBranch(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := New(srv.URL, "g/r", "t", false).Push(context.Background(), "kargo", "m",
+	if _, err := NewWriter(srv.URL, "g/r", "t", false).Push(context.Background(), "kargo", "m",
 		[]repo.File{{Path: "a.yaml", Content: "x"}}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestPushNeverSendsStartBranchForAnExistingBranch(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := New(srv.URL, "g/r", "t", false).Push(context.Background(), "kargo", "m",
+	if _, err := NewWriter(srv.URL, "g/r", "t", false).Push(context.Background(), "kargo", "m",
 		[]repo.File{{Path: "a.yaml", Content: "x"}}, nil); err != nil {
 		t.Fatalf("push to an existing branch was refused: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestPushDeletesWhatItNoLongerGeneratesInTheSameCommit(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := New(srv.URL, "g/r", "t", false).Push(context.Background(), "main", "m",
+	_, err := NewWriter(srv.URL, "g/r", "t", false).Push(context.Background(), "main", "m",
 		[]repo.File{
 			{Path: "kargo/acme-base/project.yaml", Content: "a"},
 			{Path: "kargo/acme-base/warehouses.yaml", Content: "b"},

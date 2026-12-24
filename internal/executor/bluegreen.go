@@ -128,8 +128,8 @@ func retainedFrom(rs map[string]any) (Retained, bool) {
 
 // EndObservation scales down the previous versions app is keeping, now
 // instead of at their deadline. It returns how many it ended.
-func EndObservation(ctx context.Context, c *catalog.Clients, app string) (int, error) {
-	kept, err := RetainedOf(ctx, c, app)
+func EndObservation(ctx context.Context, c *catalog.Writer, app string) (int, error) {
+	kept, err := RetainedOf(ctx, c.Clients, app)
 	if err != nil {
 		return 0, err
 	}

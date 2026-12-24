@@ -21,15 +21,30 @@ import (
 
 const servicePath = "/akuity.io.kargo.service.v1alpha1.KargoService/"
 
+// Client reads. Its address, token and transport are its own, as in argocd.
 type Client struct {
-	BaseURL string
-	Token   string
-	HTTP    *http.Client
+	baseURL string
+	token   string
+	http    *http.Client
 }
 
 func New(baseURL, token string, insecure bool) *Client {
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: upstream.NewHTTPClient(insecure)}
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), token: token, http: upstream.NewHTTPClient(insecure)}
 }
+
+// reader embeds Client under a name other packages cannot set.
+type reader = Client
+
+// Writer is a Client that may also change what it talks to; see argocd.Writer
+// for who opens one.
+type Writer struct{ *reader }
+
+func NewWriter(baseURL, token string, insecure bool) *Writer {
+	return &Writer{New(baseURL, token, insecure)}
+}
+
+// Reader is the same connection without the methods that change things.
+func (c *Writer) Reader() *Client { return c.reader }
 
 // ErrNotConfigured is what every call returns on a client with no address:
 // the upstream is read-only. Callers check Configured first and say so in
@@ -38,21 +53,7 @@ func New(baseURL, token string, insecure bool) *Client {
 var ErrNotConfigured = errors.New("kargo: not configured for this upstream")
 
 // Configured reports whether the client has a Kargo to talk to.
-func (c *Client) Configured() bool { return c != nil && c.BaseURL != "" }
-
-func (c *Client) call(ctx context.Context, method string, in, out any) error {
-	if !c.Configured() {
-		return ErrNotConfigured
-	}
-	h := http.Header{"Connect-Protocol-Version": {"1"}}
-	if c.Token != "" {
-		h.Set("Authorization", "Bearer "+c.Token)
-	}
-	if in == nil {
-		in = struct{}{}
-	}
-	return upstream.DoJSON(ctx, c.HTTP, http.MethodPost, c.BaseURL+servicePath+method, h, in, out)
-}
+func (c *Client) Configured() bool { return c != nil && c.baseURL != "" }
 
 type ObjectMeta struct {
 	Name              string            `json:"name"`
@@ -271,13 +272,20 @@ func (s *Stage) Requests(o FreightOrigin) bool {
 	return false
 }
 
+// GetVersionInfo is the one POST that only reads, which is why it is spelled
+// out here: a helper taking the RPC's name would send any other just as well.
 func (c *Client) GetVersionInfo(ctx context.Context) (string, error) {
+	if !c.Configured() {
+		return "", ErrNotConfigured
+	}
 	var out struct {
 		VersionInfo struct {
 			Version string `json:"version"`
 		} `json:"versionInfo"`
 	}
-	err := c.call(ctx, "GetVersionInfo", nil, &out)
+	h := c.header()
+	h.Set("Connect-Protocol-Version", "1")
+	err := upstream.DoJSON(ctx, c.http, http.MethodPost, c.baseURL+servicePath+"GetVersionInfo", h, struct{}{}, &out)
 	return out.VersionInfo.Version, err
 }
 
@@ -297,15 +305,26 @@ func (c *Client) Reachable(ctx context.Context, project string) error {
 	return err
 }
 
-func (c *Client) rest(ctx context.Context, method, path string, in, out any) error {
+func (c *Client) header() http.Header {
+	h := http.Header{}
+	if c.token != "" {
+		h.Set("Authorization", "Bearer "+c.token)
+	}
+	return h
+}
+
+func (c *Client) get(ctx context.Context, path string, out any) error {
 	if !c.Configured() {
 		return ErrNotConfigured
 	}
-	h := http.Header{}
-	if c.Token != "" {
-		h.Set("Authorization", "Bearer "+c.Token)
+	return upstream.DoJSON(ctx, c.http, http.MethodGet, c.baseURL+"/v1beta1"+path, c.header(), nil, out)
+}
+
+func (c *Writer) post(ctx context.Context, path string, in, out any) error {
+	if !c.Configured() {
+		return ErrNotConfigured
 	}
-	return upstream.DoJSON(ctx, c.HTTP, method, c.BaseURL+"/v1beta1"+path, h, in, out)
+	return upstream.DoJSON(ctx, c.http, http.MethodPost, c.baseURL+"/v1beta1"+path, c.header(), in, out)
 }
 
 func p(s string) string { return url.PathEscape(s) }
@@ -316,7 +335,7 @@ func (c *Client) ListProjects(ctx context.Context) ([]string, error) {
 			Metadata ObjectMeta `json:"metadata"`
 		} `json:"items"`
 	}
-	if err := c.rest(ctx, http.MethodGet, "/projects", nil, &out); err != nil {
+	if err := c.get(ctx, "/projects", &out); err != nil {
 		return nil, err
 	}
 	names := make([]string, len(out.Items))
@@ -328,7 +347,7 @@ func (c *Client) ListProjects(ctx context.Context) ([]string, error) {
 
 func (c *Client) GetStage(ctx context.Context, project, stage string) (*Stage, error) {
 	var out Stage
-	if err := c.rest(ctx, http.MethodGet, "/projects/"+p(project)+"/stages/"+p(stage), nil, &out); err != nil {
+	if err := c.get(ctx, "/projects/"+p(project)+"/stages/"+p(stage), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -338,7 +357,7 @@ func (c *Client) ListStages(ctx context.Context, project string) ([]Stage, error
 	var out struct {
 		Items []Stage `json:"items"`
 	}
-	err := c.rest(ctx, http.MethodGet, "/projects/"+p(project)+"/stages", nil, &out)
+	err := c.get(ctx, "/projects/"+p(project)+"/stages", &out)
 	return out.Items, err
 }
 
@@ -355,7 +374,7 @@ func (c *Client) QueryFreight(ctx context.Context, project, stage string) ([]Fre
 			Items []Freight `json:"items"`
 		} `json:"groups"`
 	}
-	if err := c.rest(ctx, http.MethodGet, path, nil, &out); err != nil {
+	if err := c.get(ctx, path, &out); err != nil {
 		return nil, err
 	}
 	var all []Freight
@@ -374,7 +393,7 @@ func (c *Client) QueryFreight(ctx context.Context, project, stage string) ([]Fre
 
 func (c *Client) GetFreight(ctx context.Context, project, name string) (*Freight, error) {
 	var out Freight
-	if err := c.rest(ctx, http.MethodGet, "/projects/"+p(project)+"/freight/"+p(name), nil, &out); err != nil {
+	if err := c.get(ctx, "/projects/"+p(project)+"/freight/"+p(name), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -383,9 +402,9 @@ func (c *Client) GetFreight(ctx context.Context, project, name string) (*Freight
 // PromoteToStage creates a Promotion and returns it as persisted. Kargo's
 // webhook rewrites the name to <stage>.<ulid>.<freight prefix>, so callers must
 // use the returned name rather than anything they construct.
-func (c *Client) PromoteToStage(ctx context.Context, project, stage, freight string) (*Promotion, error) {
+func (c *Writer) PromoteToStage(ctx context.Context, project, stage, freight string) (*Promotion, error) {
 	var out Promotion
-	if err := c.rest(ctx, http.MethodPost, "/projects/"+p(project)+"/stages/"+p(stage)+"/promotions",
+	if err := c.post(ctx, "/projects/"+p(project)+"/stages/"+p(stage)+"/promotions",
 		map[string]string{"freight": freight}, &out); err != nil {
 		return nil, err
 	}
@@ -407,8 +426,8 @@ func (c *Client) PromoteToStage(ctx context.Context, project, stage, freight str
 // the reply fails with `proto: google.protobuf.Any: unable to resolve "/,
 // Kind=": not found`, so every call looks like a failure while quietly
 // working. The REST route returns an empty body and has no such problem.
-func (c *Client) RefreshWarehouse(ctx context.Context, project, name string) error {
-	return c.rest(ctx, http.MethodPost, "/projects/"+p(project)+"/warehouses/"+p(name)+"/refresh", struct{}{}, nil)
+func (c *Writer) RefreshWarehouse(ctx context.Context, project, name string) error {
+	return c.post(ctx, "/projects/"+p(project)+"/warehouses/"+p(name)+"/refresh", struct{}{}, nil)
 }
 
 type Condition struct {
@@ -427,7 +446,7 @@ type Warehouse struct {
 
 func (c *Client) GetWarehouse(ctx context.Context, project, name string) (*Warehouse, error) {
 	var out Warehouse
-	if err := c.rest(ctx, http.MethodGet, "/projects/"+p(project)+"/warehouses/"+p(name), nil, &out); err != nil {
+	if err := c.get(ctx, "/projects/"+p(project)+"/warehouses/"+p(name), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -486,7 +505,7 @@ func (w *Warehouse) DiscoveryProblem() string {
 
 func (c *Client) GetPromotion(ctx context.Context, project, name string) (*Promotion, error) {
 	var out Promotion
-	if err := c.rest(ctx, http.MethodGet, "/projects/"+p(project)+"/promotions/"+p(name), nil, &out); err != nil {
+	if err := c.get(ctx, "/projects/"+p(project)+"/promotions/"+p(name), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -501,7 +520,7 @@ func (c *Client) ListPromotions(ctx context.Context, project, stage string) ([]P
 	var out struct {
 		Items []Promotion `json:"items"`
 	}
-	if err := c.rest(ctx, http.MethodGet, path, nil, &out); err != nil {
+	if err := c.get(ctx, path, &out); err != nil {
 		return nil, err
 	}
 	sort.Slice(out.Items, func(i, j int) bool {

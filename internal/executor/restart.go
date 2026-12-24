@@ -30,7 +30,7 @@ func restartPayload(it *release.Item) (*release.RestartPayload, error) {
 	return &p, nil
 }
 
-func (x Restart) clients(ctx context.Context, it *release.Item) (*release.RestartPayload, *catalog.Clients, error) {
+func (x Restart) clients(ctx context.Context, it *release.Item) (*release.RestartPayload, *catalog.Writer, error) {
 	p, err := restartPayload(it)
 	if err != nil {
 		return nil, nil, err
@@ -59,7 +59,7 @@ func (x Restart) Validate(ctx context.Context, it *release.Item) error {
 			return fmt.Errorf("stage %s has promotion %s running; restart after it finishes", p.Stage, stage.Status.CurrentPromotion.Name)
 		}
 	}
-	ws, err := observeWorkloads(ctx, c.ArgoCD, p.App, p.Workloads)
+	ws, err := observeWorkloads(ctx, c.Clients.ArgoCD, p.App, p.Workloads)
 	if err != nil {
 		return err
 	}

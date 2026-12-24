@@ -79,7 +79,7 @@ func TestCompatibility(t *testing.T) {
 
 	// A new build: refresh the warehouse, then wait for freight the first
 	// stage can take.
-	if err := c.RefreshWarehouse(ctx, project, warehouse); err != nil {
+	if err := (&Writer{c}).RefreshWarehouse(ctx, project, warehouse); err != nil {
 		t.Errorf("RefreshWarehouse: %v", err)
 	}
 	if wh, err := c.GetWarehouse(ctx, project, warehouse); err != nil {
@@ -135,7 +135,7 @@ func TestCompatibility(t *testing.T) {
 // end, and reads the stage it landed in. It returns the freight promoted.
 func promote(ctx context.Context, t *testing.T, c *Client, project, stage, freight string) string {
 	t.Helper()
-	p, err := c.PromoteToStage(ctx, project, stage, freight)
+	p, err := (&Writer{c}).PromoteToStage(ctx, project, stage, freight)
 	if err != nil {
 		t.Fatalf("PromoteToStage %s: %v", stage, err)
 	}

@@ -179,7 +179,7 @@ func (a *API) putSettings(c *gin.Context) {
 		// not at the first push for the site it belongs to.
 		for _, e := range append([]settings.PipelineRepo{*cfg}, cfg.Others...) {
 			tctx, cancel := context.WithTimeout(ctx, upstreamTimeout)
-			id, err := pushTo(e).Whoami(tctx)
+			id, err := pipelineRepoClient(e).Whoami(tctx)
 			cancel()
 			switch {
 			case err != nil:

@@ -58,6 +58,35 @@ func (m measured) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
+// ReadOnly makes c refuse, with why, every request that is not a GET, and
+// every GET that deny names. It is the last line under a client opened for
+// reading: whatever the code above forgot to check, no change leaves Tide.
+func ReadOnly(c *http.Client, why error, deny func(*http.Request) bool) *http.Client {
+	ro := *c
+	ro.Transport = readOnly{next: c.Transport, why: why, deny: deny}
+	return &ro
+}
+
+type readOnly struct {
+	next http.RoundTripper
+	why  error
+	deny func(*http.Request) bool // nil: every GET only reads
+}
+
+type refusedError struct{ error }
+
+func (e refusedError) Unwrap() error { return e.error }
+
+func (g readOnly) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet || g.deny != nil && g.deny(req) {
+		if req.Body != nil {
+			_ = req.Body.Close() // the RoundTripper contract, on errors too
+		}
+		return nil, refusedError{g.why}
+	}
+	return g.next.RoundTrip(req)
+}
+
 // DoJSON sends in (if non-nil) as JSON and decodes the response into out.
 func DoJSON(ctx context.Context, c *http.Client, method, url string, header http.Header, in, out any) error {
 	var body io.Reader
@@ -81,6 +110,12 @@ func DoJSON(ctx context.Context, c *http.Client, method, url string, header http
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.Do(req)
 	if err != nil {
+		// http.Client wraps it with the full URL, and this one is shown to
+		// people who may not know the upstream's address.
+		var refused refusedError
+		if errors.As(err, &refused) {
+			return refused.error
+		}
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()

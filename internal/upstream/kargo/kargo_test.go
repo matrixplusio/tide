@@ -22,7 +22,7 @@ func TestRefreshWarehouseUsesTheRESTRoute(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "t0ken", false)
+	c := NewWriter(srv.URL, "t0ken", false)
 	if err := c.RefreshWarehouse(context.Background(), "acme", "order-api"); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestRefreshWarehouseSurfacesRefusal(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := New(srv.URL, "t0ken", false).RefreshWarehouse(context.Background(), "acme", "order-api")
+	err := NewWriter(srv.URL, "t0ken", false).RefreshWarehouse(context.Background(), "acme", "order-api")
 	if err == nil {
 		t.Fatal("a refused refresh reported success")
 	}

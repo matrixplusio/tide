@@ -69,7 +69,7 @@ func rsManifest(deadline string, replicas, ready int) string {
 		ann, replicas, v1, ready)
 }
 
-func newFakeArgo(deadline string) (*fakeArgo, *catalog.Clients, func()) {
+func newFakeArgo(deadline string) (*fakeArgo, *catalog.Writer, func()) {
 	f := &fakeArgo{rs: map[string]string{
 		"order-new":   rsManifest("", 3, 3),
 		"order-old":   rsManifest(deadline, 3, 3),
@@ -77,14 +77,15 @@ func newFakeArgo(deadline string) (*fakeArgo, *catalog.Clients, func()) {
 		"cron-1":      rsManifest(deadline, 1, 1), // not a Rollout's: never touched
 	}}
 	srv := httptest.NewServer(f)
-	return f, &catalog.Clients{ArgoCD: argocd.New(srv.URL, "t", false)}, srv.Close
+	w := argocd.NewWriter(srv.URL, "t", false)
+	return f, &catalog.Writer{Clients: &catalog.Clients{ArgoCD: w.Reader()}, ArgoCD: w}, srv.Close
 }
 
 func TestOnlyTheMarkedPreviousVersionIsRetained(t *testing.T) {
 	until := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
 	_, c, done := newFakeArgo(until.Format(time.RFC3339))
 	defer done()
-	kept, err := RetainedOf(context.Background(), c, "shop-order")
+	kept, err := RetainedOf(context.Background(), c.Clients, "shop-order")
 	if err != nil {
 		t.Fatal(err)
 	}

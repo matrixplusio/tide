@@ -294,7 +294,7 @@ base64、更新还得带被替换文件的 blob SHA；创建分支的方式也�
 错误：4005、4006、4007、4002、4003。
 
 ### `GET /api/v1/services/:service/envs/:env/config-diff?refresh=true`
-同步该服务在 Argo CD 中的应用会改变什么（部署仓 git 与集群的差异，不限镜像）。`refresh=true` 先让 Argo CD 重新读取 git（最多等 8 秒）。
+同步该服务在 Argo CD 中的应用会改变什么（部署仓 git 与集群的差异，不限镜像）。`refresh=true` 先让 Argo CD 重新读取 git（最多等 8 秒）；只读上游不触发重新读取，照常返回比对结果。
 → `ConfigDiff = { app, revision, sync, changes: ResourceChange[], needsRestart }`
 - `ResourceChange = { group?, kind, namespace?, name, action: "create" | "update" | "delete", diff, truncated? }`：`diff` 为清单的统一 diff（YAML，去掉 status、managedFields 等集群字段；Secret 值由 Argo CD 打码），单项超过 16 KiB 截断。
 - 删除只列 Argo CD 标记为需要清理（`requiresPruning`）的资源。hook 资源不计入。

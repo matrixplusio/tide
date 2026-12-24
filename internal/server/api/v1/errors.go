@@ -30,6 +30,7 @@ func mapDomainError(err error) *errcode.Error {
 	var fe *validate.FieldError
 	var he *upstream.HTTPError
 	var pe *plan.Error
+	var uu *catalog.UnknownUpstreamError
 	switch {
 	case errors.As(err, &fes):
 		out := make([]errcode.FieldError, len(fes))
@@ -117,6 +118,8 @@ func mapDomainError(err error) *errcode.Error {
 
 	case errors.Is(err, catalog.ErrNoUpstreams):
 		return errcode.New(errcode.NoUpstreams, "")
+	case errors.Is(err, catalog.ErrUnknownUpstream) && errors.As(err, &uu):
+		return errcode.NewKey(errcode.NotFound, "s.unknownUpstream", uu.Name)
 	case errors.Is(err, plan.ErrNotManaged):
 		return errcode.New(errcode.NotManagedByKargo, "")
 	case errors.Is(err, kargo.ErrNotConfigured):

@@ -20,13 +20,14 @@ import (
 	"tide/internal/upstream/repo"
 )
 
+// Client reads the repository; what it sends that is not a GET is refused.
 type Client struct {
-	BaseURL string
+	baseURL string
 	// Owner and Name come from a "owner/repo" project path.
 	Owner string
 	Name  string
-	Token string
-	HTTP  *http.Client
+	token string
+	http  *http.Client
 }
 
 // New splits "owner/repo" because Gitea addresses the two separately, unlike
@@ -34,17 +35,29 @@ type Client struct {
 func New(baseURL, project, token string, insecure bool) *Client {
 	owner, name, _ := strings.Cut(strings.Trim(project, "/"), "/")
 	return &Client{
-		BaseURL: strings.TrimRight(baseURL, "/"), Owner: owner, Name: name,
-		Token: token, HTTP: upstream.NewHTTPClient(insecure),
+		baseURL: strings.TrimRight(baseURL, "/"), Owner: owner, Name: name,
+		token: token, http: upstream.ReadOnly(upstream.NewHTTPClient(insecure), repo.ErrReadOnly, nil),
 	}
+}
+
+type reader = Client
+
+// Writer is a Client that may also commit. Only catalog.Writer opens one, so
+// a commit needs an upstream that takes changes.
+type Writer struct{ *reader }
+
+func NewWriter(baseURL, project, token string, insecure bool) *Writer {
+	c := New(baseURL, project, token, insecure)
+	c.http = upstream.NewHTTPClient(insecure)
+	return &Writer{c}
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	h := http.Header{}
-	if c.Token != "" {
-		h.Set("Authorization", "token "+c.Token)
+	if c.token != "" {
+		h.Set("Authorization", "token "+c.token)
 	}
-	return upstream.DoJSON(ctx, c.HTTP, method, c.BaseURL+"/api/v1"+path, h, in, out)
+	return upstream.DoJSON(ctx, c.http, method, c.baseURL+"/api/v1"+path, h, in, out)
 }
 
 func (c *Client) repoPath() string {
@@ -62,7 +75,7 @@ type changeFile struct {
 }
 
 // Push implements repo.Pusher.
-func (c *Client) Push(ctx context.Context, branch, message string, files []repo.File, prune []string) (*repo.Commit, error) {
+func (c *Writer) Push(ctx context.Context, branch, message string, files []repo.File, prune []string) (*repo.Commit, error) {
 	if len(files) == 0 {
 		return nil, errors.New("nothing to commit")
 	}
@@ -235,7 +248,7 @@ func (c *Client) branchExists(ctx context.Context, branch string) (bool, error) 
 	return false, err
 }
 
-// Whoami implements repo.Pusher.
+// Whoami implements repo.Reader.
 func (c *Client) Whoami(ctx context.Context) (*repo.Identity, error) {
 	var me struct {
 		Login    string `json:"login"`

@@ -45,7 +45,12 @@ func (x Image) revert(ctx context.Context, c *catalog.Clients, p *release.ImageP
 	if freight == "" {
 		return ItemStatus{Done: true, Error: fmt.Sprintf("%s; Kargo no longer has the Freight of %s, so it could not be put back. %s", why, labelOf(*p.From), inLine)}, nil
 	}
-	promo, err := c.Kargo.PromoteToStage(ctx, p.Project, p.Stage, freight)
+	// Asked again here, as before a sync: c is as old as this poll.
+	w, err := x.Hub.Writable(ctx, p.Upstream)
+	if err != nil {
+		return ItemStatus{}, fmt.Errorf("put back %s: %w", labelOf(*p.From), err)
+	}
+	promo, err := w.Kargo.PromoteToStage(ctx, p.Project, p.Stage, freight)
 	if err != nil {
 		return ItemStatus{}, fmt.Errorf("put back %s: %w", labelOf(*p.From), err)
 	}

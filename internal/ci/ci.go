@@ -346,9 +346,12 @@ func (s *Service) warehousesFor(ctx context.Context, service, env string) (c *ca
 	if d == nil || d.ReadOnly || d.KargoProject == "" || d.KargoStage == "" {
 		return nil, "", nil, false // not managed by Kargo, or not deployed here
 	}
-	c, err := s.Hub.ClientsFor(ctx, env)
+	// By the name the snapshot recorded, not by who serves env now: the
+	// environment may have moved to another upstream since, whose Kargo knows
+	// nothing of this project.
+	c, err := s.Hub.Named(ctx, d.Upstream)
 	if err != nil {
-		zap.L().Warn("ci: no upstream serves this environment", zap.String("env", env), zap.Error(err))
+		zap.L().Warn("ci: the upstream this service was on is not there", zap.String("env", env), zap.Error(err))
 		return nil, "", nil, false
 	}
 	stage, err := c.Kargo.GetStage(ctx, d.KargoProject, d.KargoStage)
@@ -374,25 +377,31 @@ func (s *Service) Nudge(ctx context.Context, in pg.CIIntake) {
 	if c == nil {
 		return
 	}
-	for _, w := range names {
+	w, err := s.Hub.Writable(ctx, c.Name)
+	if err != nil {
+		zap.L().Warn("ci: the upstream takes no changes, no warehouse asked", zap.String("service", in.Service),
+			zap.String("env", in.Env), zap.Error(err))
+		return
+	}
+	for _, name := range names {
 		// Asked before the refresh, not after: a refresh resets the warehouse
 		// to "discovering", so reading it straight afterwards only ever says
 		// "not finished yet". What is worth knowing is the verdict of the
 		// discovery before this one — a warehouse that could not reach its
 		// images last time is about to fail again for the same reason.
-		if p := s.discoveryProblem(ctx, c, project, w); p != "" {
+		if p := s.discoveryProblem(ctx, c, project, name); p != "" {
 			zap.L().Warn("ci: this warehouse could not discover artifacts last time",
-				zap.String("project", project), zap.String("warehouse", w), zap.String("problem", p))
+				zap.String("project", project), zap.String("warehouse", name), zap.String("problem", p))
 		}
-		if err := c.Kargo.RefreshWarehouse(ctx, project, w); err != nil {
+		if err := w.Kargo.RefreshWarehouse(ctx, project, name); err != nil {
 			// Worth a line of its own: a permission the token does not have
 			// looks exactly like everything working, only slower.
 			zap.L().Warn("ci: refreshing the warehouse failed, falling back to kargo's own interval",
-				zap.String("project", project), zap.String("warehouse", w), zap.Error(err))
+				zap.String("project", project), zap.String("warehouse", name), zap.Error(err))
 			continue
 		}
 		zap.L().Info("ci: warehouse refreshed", zap.String("project", project),
-			zap.String("warehouse", w), zap.String("service", in.Service), zap.String("env", in.Env))
+			zap.String("warehouse", name), zap.String("service", in.Service), zap.String("env", in.Env))
 	}
 }
 

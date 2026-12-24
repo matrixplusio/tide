@@ -388,12 +388,12 @@ func (a *API) rollback(c *gin.Context) {
 		respond.Fail(c, err)
 		return
 	}
-	kept, err := executor.RetainedOf(ctx, cl, d.App)
+	kept, err := executor.RetainedOf(ctx, cl.Clients, d.App)
 	if err != nil {
 		respond.Fail(c, err)
 		return
 	}
-	rb, err := a.planRollback(ctx, cl, d, kept)
+	rb, err := a.planRollback(ctx, cl.Clients, d, kept)
 	if err != nil {
 		respond.Fail(c, err)
 		return

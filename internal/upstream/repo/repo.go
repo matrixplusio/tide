@@ -21,6 +21,9 @@ import (
 // not treat "could not reach the host" as "start from nothing".
 var ErrNotFound = errors.New("file not found")
 
+// ErrReadOnly is a change sent through a client opened for reading.
+var ErrReadOnly = errors.New("this repository client only reads")
+
 type File struct {
 	Path    string
 	Content string
@@ -111,6 +114,12 @@ type Pusher interface {
 	// must name that directory and not its parent, or it will delete every
 	// sibling it did not generate this time.
 	Push(ctx context.Context, branch, message string, files []File, prune []string) (*Commit, error)
+}
+
+// Reader is what may be asked of a repository without permission to change it.
+type Reader interface {
+	// Read returns one file at ref, or ErrNotFound.
+	Read(ctx context.Context, ref, path string) (string, error)
 
 	// Whoami reports who the token belongs to and whether it may write the
 	// configured project, so that answer arrives when the settings are saved
