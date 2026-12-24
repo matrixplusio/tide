@@ -123,5 +123,18 @@ func TestReadOnlyUpstreamListsButRefusesReleases(t *testing.T) {
 			t.Errorf("%v: message %q does not name the upstream", item, got.Msg)
 		}
 	}
+	scale := 2
+	got := c.do("POST", "/api/v1/releases", map[string]any{"env": "dev", "jiraTicket": "OPS-1", "reason": "fix it", "items": []any{
+		map[string]any{"kind": "scale", "service": "cart", "replicas": scale}}})
+	expect(t, got, errcode.NotManagedByKargo)
 	expect(t, c.do("GET", "/api/v1/services/cart/envs/dev/candidates", nil), errcode.NotManagedByKargo)
+	expect(t, c.do("POST", "/api/v1/services/cart/envs/dev/bluegreen/end", map[string]any{}), errcode.NotManagedByKargo)
+	expect(t, c.do("POST", "/api/v1/services/cart/envs/dev/rollback", map[string]any{"digest": "sha256:" + strings.Repeat("a", 64)}), errcode.NotManagedByKargo)
+	// No pipeline repository is configured either; read-only is the reason
+	// given, because it is the one that holds whatever else is fixed.
+	got = c.do("POST", "/api/v1/kargo/push", map[string]any{"upstream": "acme"})
+	expect(t, got, errcode.NotManagedByKargo)
+	if !strings.Contains(got.Msg, "acme") {
+		t.Errorf("kargo push refusal %q does not name the upstream", got.Msg)
+	}
 }

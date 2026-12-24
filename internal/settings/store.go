@@ -513,9 +513,6 @@ type Notify struct {
 	Rules    []NotifyRule `json:"rules"`
 }
 
-// dropUnused clears what a channel's kind does not use. Keeping secrets
-// would otherwise carry a URL saved on a Telegram channel forward for good,
-// with nothing able to send it back empty.
 // dropUnused forgets the Kargo credential of an upstream whose Kargo was
 // removed. A blank token means "keep" to Save, so without this the old token
 // would stay stored, encrypted and unused, after its address was cleared.
@@ -528,6 +525,9 @@ func (u *Upstreams) dropUnused() {
 	}
 }
 
+// dropUnused clears what a channel's kind does not use. Keeping secrets
+// would otherwise carry a URL saved on a Telegram channel forward for good,
+// with nothing able to send it back empty.
 func (n *Notify) dropUnused() {
 	for i := range n.Channels {
 		if n.Channels[i].Kind == "telegram" {

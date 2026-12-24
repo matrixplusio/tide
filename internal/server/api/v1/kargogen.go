@@ -219,6 +219,12 @@ func (a *API) pushKargo(c *gin.Context) {
 		respond.Fail(c, err)
 		return
 	}
+	// A read-only upstream has no Kargo to apply a pipeline to, and pruning
+	// on its behalf would delete what a site with one still uses.
+	if readOnly(snap, target.upstream) {
+		respond.Fail(c, errcode.NewKey(errcode.NotManagedByKargo, "kargogen.readOnly", target.upstream))
+		return
+	}
 	// Never another site's repository: an upstream without its own entry
 	// has nowhere to push to, and that is the answer.
 	cfg := target.repo
@@ -270,6 +276,19 @@ func (a *API) pushKargo(c *gin.Context) {
 		"files": len(out), "stages": res.Stages, "warehouses": res.Warehouses,
 	})
 	respond.OK(c, gin.H{"commit": commit, "branch": cfg.Branch, "files": len(out), "result": res, "upstream": target.upstream})
+}
+
+// readOnly reports whether upstream was built without a Kargo.
+func readOnly(snap *catalog.Snapshot, upstream string) bool {
+	if snap == nil {
+		return false
+	}
+	for _, u := range snap.Upstreams {
+		if u.Name == upstream {
+			return !u.KargoConfigured
+		}
+	}
+	return false
 }
 
 // unreachable names upstream if its Argo CD did not answer while this

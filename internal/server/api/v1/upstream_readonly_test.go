@@ -3,6 +3,8 @@ package v1
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -84,5 +86,32 @@ func TestReadOnlyDeploymentsRefuseKargoWork(t *testing.T) {
 	}
 	if e := mapDomainError(kargo.ErrNotConfigured); e.Code != errcode.NotManagedByKargo {
 		t.Errorf("mapped to %d, want %d", e.Code, errcode.NotManagedByKargo)
+	}
+}
+
+// Testing a read-only upstream checks its Argo CD and nothing else: a Kargo
+// that was left out on purpose is not a failed check.
+func TestTestingAReadOnlyUpstreamSkipsKargo(t *testing.T) {
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/session/userinfo":
+			_, _ = w.Write([]byte(`{"loggedIn":true,"username":"tide"}`))
+		case "/api/v1/applications":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(argo.Close)
+	res := testUpstream(context.Background(), settings.Upstream{Name: "acme", ArgoCDURL: argo.URL, ArgoCDToken: fakeToken})
+	var names []string
+	for _, c := range res.Checks {
+		names = append(names, c.Name)
+		if !c.OK {
+			t.Errorf("check %s failed: %s", c.Name, c.Detail)
+		}
+	}
+	if !slices.Equal(names, []string{"argocd token", "argocd applications"}) {
+		t.Errorf("checks = %v, want the two Argo CD ones only", names)
 	}
 }

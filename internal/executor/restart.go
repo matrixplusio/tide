@@ -35,7 +35,7 @@ func (x Restart) clients(ctx context.Context, it *release.Item) (*release.Restar
 	if err != nil {
 		return nil, nil, err
 	}
-	c, err := x.Hub.Named(ctx, p.Upstream)
+	c, err := x.Hub.Writable(ctx, p.Upstream)
 	if err != nil {
 		return nil, nil, err
 	}

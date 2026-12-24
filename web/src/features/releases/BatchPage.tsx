@@ -145,7 +145,7 @@ export function BatchPage() {
   const scopeKey = `${env}|${effectiveKind}|${effectiveProject}|${effectiveType}|${list.map((s) => s.name).join(',')}`
   useEffect(() => {
     // A config sync starts with every service that has unsynced git changes picked.
-    const pick = (s: (typeof list)[number]) => !!imported?.[s.name] || (effectiveKind === 'sync' && s.envs[env]?.sync === 'OutOfSync' && !s.conflicts?.length)
+    const pick = (s: (typeof list)[number]) => !!imported?.[s.name] || (effectiveKind === 'sync' && s.envs[env]?.sync === 'OutOfSync' && !s.conflicts?.length && !s.envs[env]?.readOnly)
     setValue('rows', list.map((s): BatchRow => ({ service: s.name, selected: pick(s), freight: imported?.[s.name]?.freight ?? '', sequence: imported?.[s.name]?.sequence ?? '1' })))
     setFormError(null)
     // list is derived from scopeKey's parts
@@ -510,7 +510,7 @@ function BatchRowView({
   env: string
   kind: BatchKind
   allowed: boolean
-  current: { tag?: string; version?: string; kargoProject?: string; sync?: string } | undefined
+  current: { tag?: string; version?: string; kargoProject?: string; sync?: string; readOnly?: boolean } | undefined
   short?: string
   busy: boolean
   conflict: boolean
@@ -519,7 +519,10 @@ function BatchRowView({
   const { register, watch, formState } = form
   const row = watch(`rows.${i}`)
   const e = formState.errors.rows?.[i]
-  const needCandidates = kind === 'image' && !!row?.selected && !!current?.kargoProject
+  // A read-only upstream has no Kargo to list candidates from, and nothing
+  // on it can be released: the row is shown, never picked.
+  const readOnly = !!current?.readOnly
+  const needCandidates = kind === 'image' && !!row?.selected && !!current?.kargoProject && !readOnly
   const cands = useCandidates(row?.service ?? '', env, false, needCandidates)
   const options: [string, string][] = [
     ['', t('batch.pickFreight')],
@@ -529,15 +532,16 @@ function BatchRowView({
   return (
     <div className="row top batch-row">
       <label className="check grow" style={{ alignItems: 'flex-start' }}>
-        <input type="checkbox" {...register(`rows.${i}.selected`)} disabled={busy || conflict || !allowed} aria-label={t('batch.selectService', { service: row.service })} />
+        <input type="checkbox" {...register(`rows.${i}.selected`)} disabled={busy || conflict || readOnly || !allowed} aria-label={t('batch.selectService', { service: row.service })} />
         <span>
           <ServiceName name={row.service} short={short} />
           <span className="d block">
             {t('batch.current')} <VersionLabel a={current} full />
             {busy && <span className="orange">{t('batch.busy')}</span>}
             {conflict && <span className="red">{t('batch.conflict')}</span>}
+            {readOnly && <span className="muted">{t('batch.readOnly')}</span>}
             {!allowed && <span className="muted">{t('batch.notAllowed')}</span>}
-            {kind === 'image' && !current?.kargoProject && <span className="muted">{t('batch.noKargo')}</span>}
+            {kind === 'image' && !current?.kargoProject && !readOnly && <span className="muted">{t('batch.noKargo')}</span>}
             {kind === 'sync' && (current?.sync === 'OutOfSync' ? <span className="orange">{t('batch.outOfSync')}</span> : <span className="muted">{t('batch.inSync')}</span>)}
           </span>
         </span>

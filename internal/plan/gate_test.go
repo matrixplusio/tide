@@ -24,6 +24,8 @@ func TestNewGate(t *testing.T) {
 		"same Kargo project":   {"qa", &catalog.Deployment{Env: "qa", Upstream: "gcp", KargoProject: "svc-gcp", KargoStage: "qa"}, true, "", false},
 		"other site":           {"qa", &catalog.Deployment{Env: "qa", Upstream: "onprem", KargoProject: "svc", KargoStage: "qa"}, false, "qa（onprem）", false},
 		"same site other proj": {"qa", &catalog.Deployment{Env: "qa", Upstream: "gcp", KargoProject: "svc", KargoStage: "qa"}, false, "qa", false},
+		// A read-only source has no Kargo whose verification could be read.
+		"source read-only": {"qa", &catalog.Deployment{Env: "qa", Upstream: "onprem", KargoProject: "svc", KargoStage: "qa", ReadOnly: true}, false, "qa", true},
 	} {
 		g := NewGate(uat, tc.env, tc.src)
 		switch {

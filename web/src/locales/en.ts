@@ -1126,6 +1126,7 @@ const en: Messages = {
     conflict: ' · name clash, cannot change',
     notAllowed: ' · you have no permission for this service',
     noKargo: ' · not on Kargo, cannot upgrade',
+    readOnly: ' · upstream has no Kargo (read-only), cannot change',
     outOfSync: ' · has unsynced config',
     inSync: ' · in sync (a just-merged MR may not have reached Argo CD yet)',
     readingFreight: 'reading artifacts…',

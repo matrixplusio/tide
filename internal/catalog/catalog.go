@@ -342,6 +342,21 @@ func (h *Hub) ClientsFor(ctx context.Context, env string) (*Clients, error) {
 	return nil, fmt.Errorf("no upstream serves env %q", env)
 }
 
+// Writable is Named for work that changes something. Every change goes
+// through a Kargo Stage, so a read-only upstream refuses here — including a
+// release planned while it still had a Kargo and run after it was removed,
+// which no check at creation time can catch.
+func (h *Hub) Writable(ctx context.Context, name string) (*Clients, error) {
+	c, err := h.Named(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if !c.Kargo.Configured() {
+		return nil, fmt.Errorf("upstream %s: %w", name, kargo.ErrNotConfigured)
+	}
+	return c, nil
+}
+
 func (h *Hub) Named(ctx context.Context, name string) (*Clients, error) {
 	gen, err := h.generation(ctx)
 	if err != nil {

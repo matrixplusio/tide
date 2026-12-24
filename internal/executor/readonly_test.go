@@ -1,0 +1,59 @@
+package executor
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"tide/internal/audit"
+	"tide/internal/catalog"
+	"tide/internal/crypto"
+	"tide/internal/release"
+	"tide/internal/settings"
+	"tide/internal/testdb"
+	"tide/internal/upstream/kargo"
+)
+
+// A sync, restart or scale planned while its upstream had a Kargo, and run
+// after the Kargo was removed: creating it passed every check, so the refusal
+// has to happen here — and before anything reaches Argo CD or git.
+func TestOperationsRefuseAnUpstreamThatLostItsKargo(t *testing.T) {
+	var argoCalls atomic.Int32
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		argoCalls.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(argo.Close)
+	s, _ := testdb.Setup(t)
+	box, err := crypto.New("ZGV2LW9ubHktZW5jcnlwdGlvbi1rZXktMzItYnl0ZXM=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := &settings.Store{PG: s, Box: box}
+	ctx := context.Background()
+	if err := set.Save(ctx, s, audit.System, "upstreams", &settings.Upstreams{Items: []settings.Upstream{
+		{Name: "acme", ArgoCDURL: argo.URL, ArgoCDToken: "t0ken"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	hub := &catalog.Hub{Settings: set}
+	// No Kargo annotation on purpose: these are the ones that would otherwise
+	// go straight to Argo CD without ever touching the missing Kargo.
+	payload := []byte(`{"upstream":"acme","service":"cart","env":"dev","app":"cart-dev",
+		"workloads":[{"group":"apps","version":"v1","kind":"Deployment","namespace":"acme-dev","name":"cart"}]}`)
+	for _, x := range []ItemExecutor{Sync{Hub: hub}, Restart{Hub: hub}, Scale{Hub: hub, Settings: set}} {
+		it := &release.Item{Kind: x.Kind(), Payload: payload}
+		if err := x.Validate(ctx, it); !errors.Is(err, kargo.ErrNotConfigured) {
+			t.Errorf("%s validate: %v, want ErrNotConfigured", x.Kind(), err)
+		}
+		if _, err := x.Execute(ctx, it); !errors.Is(err, kargo.ErrNotConfigured) {
+			t.Errorf("%s execute: %v, want ErrNotConfigured", x.Kind(), err)
+		}
+	}
+	if n := argoCalls.Load(); n != 0 {
+		t.Errorf("Argo CD was called %d times for an upstream that refuses changes", n)
+	}
+}

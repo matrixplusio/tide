@@ -1128,6 +1128,7 @@ const zhCN = {
     conflict: ' · 服务名冲突，不能变更',
     notAllowed: ' · 你没有这个服务的权限',
     noKargo: ' · 未接入 Kargo，不能升级',
+    readOnly: ' · 上游未配置 Kargo（只读），不能变更',
     outOfSync: ' · 有未同步的配置',
     inSync: ' · 已同步（刚合并的 MR 可能还没被 Argo CD 读到）',
     readingFreight: '读取制品…',
