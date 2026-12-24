@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
+
+	"tide/internal/errtext"
 )
 
 var (
@@ -350,8 +353,10 @@ func (r *CI) Attempt(ctx context.Context, id int64) error {
 }
 
 // Resolve ends an intake. The WHERE clause keeps it a one-way door: whichever
-// replica gets there first wins and the others change nothing.
+// replica gets there first wins and the others change nothing. errText comes
+// from Tide and its upstreams, never from the pipeline, and is cut down here.
 func (r *CI) Resolve(ctx context.Context, id int64, status, releaseID, errText string) error {
+	errText = errtext.Recorded(errText, zap.Int64("intake_id", id))
 	var rel any
 	if releaseID != "" {
 		rel = releaseID

@@ -15,11 +15,14 @@ import (
 	"strings"
 	"time"
 
+	"tide/internal/errtext"
 	"tide/internal/metrics"
 )
 
-// HTTPError keeps the upstream response body verbatim: operators want the
-// original error text to search for, not a wrapped friendly message.
+// HTTPError keeps the request's address and the upstream's own words: the log
+// needs both to search by. That makes Error() text for the log only; whatever
+// is stored, answered or sent goes through errtext first. Build it with
+// NewHTTPError, so that not even the log gets a credential.
 type HTTPError struct {
 	Method string
 	URL    string
@@ -29,6 +32,38 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string {
 	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.URL, e.Status, strings.TrimSpace(e.Body))
+}
+
+// maxErrorBody bounds what is kept of a refusal: registries send whole pages.
+const maxErrorBody = 8 << 10
+
+// NewHTTPError is the error for a refused req. url is given apart from req
+// because a webhook's own path is a credential its caller has to hide. What
+// the request authenticated with is removed by value: an upstream may quote
+// it back, and an opaque token has no shape to recognise it by.
+func NewHTTPError(req *http.Request, url string, status int, body string) *HTTPError {
+	var sent []string
+	for _, h := range []string{"Authorization", "Private-Token"} {
+		for _, v := range req.Header.Values(h) {
+			if _, cred, ok := strings.Cut(v, " "); ok {
+				v = cred
+			}
+			sent = append(sent, v)
+		}
+	}
+	if _, password, ok := req.BasicAuth(); ok {
+		sent = append(sent, password)
+	}
+	for _, v := range sent {
+		if v != "" {
+			body = strings.ReplaceAll(body, v, "[redacted]")
+		}
+	}
+	body = errtext.Secrets(body)
+	if len(body) > maxErrorBody {
+		body = strings.ToValidUTF8(body[:maxErrorBody], "")
+	}
+	return &HTTPError{Method: req.Method, URL: url, Status: status, Body: body}
 }
 
 func NewHTTPClient(insecure bool) *http.Client {
@@ -120,8 +155,8 @@ func DoJSON(ctx context.Context, c *http.Client, method, url string, header http
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-		return &HTTPError{Method: method, URL: url, Status: resp.StatusCode, Body: string(b)}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		return NewHTTPError(req, url, resp.StatusCode, string(b))
 	}
 	if out == nil {
 		return nil

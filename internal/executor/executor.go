@@ -285,7 +285,7 @@ func (e *Engine) step(ctx context.Context, ex ItemExecutor, it *release.Item, ti
 		}
 		st, err := ex.Poll(ctx, it)
 		if err != nil {
-			zap.L().Warn("poll item failed", zap.Int64("item", it.ID), zap.Error(err))
+			zap.L().Warn("poll item failed", zap.String("release", it.ReleaseID), zap.Int64("item", it.ID), zap.Error(err))
 		}
 		if err == nil && st.RevertRef != "" {
 			if err := e.PG.Releases.MarkReverting(ctx, *it, st.RevertRef); err != nil {

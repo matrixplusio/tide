@@ -413,7 +413,7 @@ func (a *API) kargoRepoIdentity(c *gin.Context) {
 	if err != nil {
 		// Not a failure of the page: the settings are there, the host is not
 		// answering. Saying so beats an error state over the whole form.
-		respond.OK(c, gin.H{"error": shorten(err.Error())})
+		respond.OK(c, gin.H{"error": publicError(ctx, err)})
 		return
 	}
 	respond.OK(c, id)

@@ -550,3 +550,26 @@ func TestTheApprovalCardMentionsTheApprovers(t *testing.T) {
 		t.Errorf("a success asks for %v, want the starter", people.subs)
 	}
 }
+
+// A record stored before error texts were cut down can still finish its
+// release after, and every layout prints the item's error.
+func TestOldRecordsAreSentWithoutAddresses(t *testing.T) {
+	r := &release.Release{ID: "REL-1", Env: "dev", Title: "cart", Status: release.Failed, Items: []release.Item{{Kind: release.KindImage,
+		Status: release.ItemFailed, Payload: json.RawMessage(`{"service":"cart","env":"dev","to":{"tag":"v2"}}`),
+		Error: "last poll error: GET https://argocd.example.com/api: HTTP 404: 10.0.0.7 token: hunter2"}}}
+	msg := Message{Release: r, Event: EventFailed}
+	for _, kind := range []string{"webhook", "lark", "teams", "telegram"} {
+		b, err := payload(settings.Channel{Kind: kind, ChatID: "-1"}, msg, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "HTTP 404") {
+			t.Errorf("%s lost the reason: %s", kind, b)
+		}
+		for _, l := range []string{"argocd.example.com", "10.0.0.7", "hunter2"} {
+			if strings.Contains(string(b), l) {
+				t.Errorf("%s has %q: %s", kind, l, b)
+			}
+		}
+	}
+}

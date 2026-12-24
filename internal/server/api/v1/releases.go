@@ -297,7 +297,7 @@ func (a *API) createRelease(c *gin.Context) {
 	submitted, err := a.PG.Releases.Submit(ctx, u.Actor(), rel.ID)
 	if err != nil {
 		// Don't leave an orphan draft; the cancel records why it never started.
-		_, _ = a.PG.Releases.Cancel(context.WithoutCancel(ctx), u.Actor(), rel.ID, "submit failed: "+err.Error())
+		_ = a.PG.Releases.CancelFailed(context.WithoutCancel(ctx), u.Actor(), rel.ID, "submit", err)
 		respond.Fail(c, err)
 		return
 	}
@@ -583,13 +583,13 @@ func (a *API) getRelease(c *gin.Context) {
 				if pl, err := rel.ImagePayload(it); err == nil {
 					tag = pl.To.Tag
 					if cl, err := a.Hub.Named(ctx, pl.Upstream); err != nil {
-						il.Error = errcode.From(err).Text(i18n.From(ctx))
+						il.Error = respond.Text(ctx, err)
 					} else if it.ExternalRef != "" {
 						if promo, err := cl.Kargo.GetPromotion(ctx, pl.Project, it.ExternalRef); err == nil {
 							v := promotionView(promo)
 							il.Promotion = &v
 						} else {
-							il.Error = errcode.From(err).Text(i18n.From(ctx))
+							il.Error = respond.Text(ctx, err)
 						}
 					}
 				} else if pl, err := rel.RestartPayload(it); err == nil {
@@ -1424,7 +1424,7 @@ func (a *API) rolloutReleaseAll(c *gin.Context) {
 				if errors.Is(err, executor.ErrNotWaiting) {
 					res.Error = i18n.T(i18n.From(ctx), "r.rolloutNotWaiting")
 				} else {
-					res.Error = errcode.From(err).Text(i18n.From(ctx))
+					res.Error = respond.Text(ctx, err)
 				}
 			} else {
 				res.OK = true

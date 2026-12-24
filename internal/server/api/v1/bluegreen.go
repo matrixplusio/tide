@@ -93,7 +93,7 @@ func (a *API) blueGreenView(ctx context.Context, d *catalog.Deployment) (*BlueGr
 		if rb, err := a.planRollback(ctx, c, d, v.Retained); err == nil {
 			v.Rollback = &rb.offer
 		} else {
-			v.RollbackError = errcode.From(err).Text(i18n.From(ctx))
+			v.RollbackError = respond.Text(ctx, err)
 		}
 	}
 	return v, nil
@@ -327,7 +327,7 @@ func (a *API) endObservationAll(c *gin.Context) {
 			res.Error = errcode.NewKey(errcode.Forbidden, "r.noReleasePermission").Text(loc)
 		default:
 			if n, err := a.endOne(ctx, d); err != nil {
-				res.Error = errcode.From(err).Text(loc)
+				res.Error = respond.Text(ctx, err)
 			} else {
 				res.OK = true
 				_ = a.PG.Audit.Write(ctx, currentUser(c).Actor(), "bluegreen.end", d.Service+"/"+d.Env, rel.JiraTicket,
@@ -443,7 +443,7 @@ func (a *API) rollback(c *gin.Context) {
 		return
 	}
 	if _, err := a.PG.Releases.Submit(ctx, u.Actor(), rel.ID); err != nil {
-		_, _ = a.PG.Releases.Cancel(context.WithoutCancel(ctx), u.Actor(), rel.ID, "submit failed: "+err.Error())
+		_ = a.PG.Releases.CancelFailed(context.WithoutCancel(ctx), u.Actor(), rel.ID, "submit", err)
 		respond.Fail(c, err)
 		return
 	}
@@ -451,7 +451,7 @@ func (a *API) rollback(c *gin.Context) {
 	// browser was the reading, and the window is why approval is waived.
 	confirmed, err := a.PG.Releases.Confirm(ctx, u.Actor(), rel.ID, 0, policy.ConfirmTTL(), nil)
 	if err != nil {
-		_, _ = a.PG.Releases.Cancel(context.WithoutCancel(ctx), u.Actor(), rel.ID, "confirm failed: "+err.Error())
+		_ = a.PG.Releases.CancelFailed(context.WithoutCancel(ctx), u.Actor(), rel.ID, "confirm", err)
 		respond.Fail(c, err)
 		return
 	}

@@ -16,6 +16,7 @@ import (
 
 	"tide/internal/audit"
 	"tide/internal/catalog"
+	"tide/internal/errtext"
 	"tide/internal/i18n"
 	"tide/internal/notify"
 	"tide/internal/plan"
@@ -224,9 +225,10 @@ func (s *Service) reject(ctx context.Context, token *pg.CIToken, req Request, ca
 	if s.Hub != nil {
 		snap = s.Hub.Cached()
 	}
-	reason := rejectReason(snap, req, cause)
+	key := pg.ScopedKey(req.Service, req.Env, fmt.Sprintf("rejected:%s:%s:%d", req.Service, req.Env, time.Now().UnixNano()))
+	reason := errtext.Recorded(rejectReason(snap, req, cause), zap.String("intake_key", key))
 	in, _, err := s.PG.CI.Accept(ctx, pg.CIIntake{
-		Key: fmt.Sprintf("rejected:%s:%s:%d", req.Service, req.Env, time.Now().UnixNano()), Service: req.Service, Env: req.Env,
+		Key: key, Service: req.Service, Env: req.Env,
 		Image: req.Image, Digest: req.Digest, Commit: req.Commit, Stage: req.Stage, Pipeline: req.Pipeline, Repo: req.Repo,
 		Commits: req.Commits, Actor: req.Actor, JiraTicket: req.JiraTicket, Reason: req.Reason, TokenID: token.ID,
 		Status: pg.IntakeRejected, Error: reason, Warning: req.Warning,
@@ -391,7 +393,7 @@ func (s *Service) Nudge(ctx context.Context, in pg.CIIntake) {
 		// images last time is about to fail again for the same reason.
 		if p := s.discoveryProblem(ctx, c, project, name); p != "" {
 			zap.L().Warn("ci: this warehouse could not discover artifacts last time",
-				zap.String("project", project), zap.String("warehouse", name), zap.String("problem", p))
+				zap.String("project", project), zap.String("warehouse", name), zap.String("problem", errtext.Secrets(p)))
 		}
 		if err := w.Kargo.RefreshWarehouse(ctx, project, name); err != nil {
 			// Worth a line of its own: a permission the token does not have
@@ -586,7 +588,7 @@ func (s *Service) process(ctx context.Context, in pg.CIIntake) {
 	case err != nil:
 		zap.L().Warn("ci: intake failed", zap.Int64("intake_id", in.ID), zap.String("service", in.Service),
 			zap.String("env", in.Env), zap.Error(err))
-		if err := s.PG.CI.Resolve(ctx, in.ID, pg.IntakeFailed, "", truncate(err.Error(), 500)); err != nil {
+		if err := s.PG.CI.Resolve(ctx, in.ID, pg.IntakeFailed, "", err.Error()); err != nil {
 			zap.L().Warn("ci: resolving failed intake failed", zap.Int64("intake_id", in.ID), zap.Error(err))
 		}
 		return
@@ -700,7 +702,7 @@ func (s *Service) submit(ctx context.Context, in pg.CIIntake, env settings.Envir
 	}
 	rel, err = s.PG.Releases.Submit(ctx, actor, rel.ID)
 	if err != nil {
-		s.abandon(ctx, actor, rel.ID, "submit failed: "+err.Error())
+		s.abandon(ctx, actor, rel.ID, "submit", err)
 		return nil, err
 	}
 	s.Hub.Reset()
@@ -715,7 +717,7 @@ func (s *Service) submit(ctx context.Context, in pg.CIIntake, env settings.Envir
 		"source": release.SourceCI, "pipeline": in.Pipeline, "ciActor": in.Actor, "commit": in.Commit,
 	})
 	if err != nil {
-		s.abandon(ctx, actor, rel.ID, "auto start failed: "+err.Error())
+		s.abandon(ctx, actor, rel.ID, "auto start", err)
 		return nil, err
 	}
 	if rel.Status == release.Approving {
@@ -731,10 +733,10 @@ func (s *Service) submit(ctx context.Context, in pg.CIIntake, env settings.Envir
 // accumulated before anybody noticed, and because nothing recorded why the
 // tidying up had not worked, the only way to find out was to read the list
 // and spot that each one had a twin a second older.
-func (s *Service) abandon(ctx context.Context, actor audit.Actor, id, why string) {
-	if _, err := s.PG.Releases.Cancel(context.WithoutCancel(ctx), actor, id, why); err != nil {
+func (s *Service) abandon(ctx context.Context, actor audit.Actor, id, step string, cause error) {
+	if err := s.PG.Releases.CancelFailed(context.WithoutCancel(ctx), actor, id, step, cause); err != nil {
 		zap.L().Warn("ci: could not cancel the release it could not start",
-			zap.String("release", id), zap.String("why", why), zap.Error(err))
+			zap.String("release", id), zap.String("step", step), zap.NamedError("cause", cause), zap.Error(err))
 	}
 }
 
@@ -834,11 +836,4 @@ func deploymentIn(snap *catalog.Snapshot, service, env string) *catalog.Deployme
 		return svc.Envs[env]
 	}
 	return nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

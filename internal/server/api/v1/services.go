@@ -50,8 +50,7 @@ func (a *API) overview(c *gin.Context) {
 	}
 	snap, err := a.Hub.Snapshot(ctx, fresh)
 	if err != nil {
-		e := errcode.From(err)
-		out["upstreamError"] = gin.H{"code": e.Code, "msg": e.Text(i18n.From(ctx))}
+		out["upstreamError"] = gin.H{"code": errcode.From(err).Code, "msg": respond.Text(ctx, err)}
 	} else {
 		seen := vis.services(snap.Services)
 		stats, unhealthy, drifted, domains := fleetState(seen)
@@ -272,14 +271,14 @@ func (a *API) getEnv(c *gin.Context) {
 			}
 		}
 		if err != nil {
-			out["promotionsError"] = errcode.From(err).Text(i18n.From(ctx))
+			out["promotionsError"] = respond.Text(ctx, err)
 		}
 	}
 	out["promotions"] = promos
 	// Not fatal: the page is about the service, and a Rollout that cannot be
 	// read is said so next to it rather than taking the page down.
 	if bg, err := a.blueGreenView(ctx, d); err != nil {
-		out["blueGreenError"] = errcode.From(err).Text(i18n.From(ctx))
+		out["blueGreenError"] = respond.Text(ctx, err)
 	} else if bg != nil {
 		out["blueGreen"] = bg
 	}
@@ -540,7 +539,7 @@ type Live struct {
 func (a *API) live(ctx context.Context, d *catalog.Deployment, targets ...string) *Live {
 	out := &Live{App: d.App, Resources: []Resource{}, Pods: []Pod{}, Rollouts: []Rollout{}}
 	fail := func(err error) *Live {
-		out.Error = errcode.From(err).Text(i18n.From(ctx))
+		out.Error = respond.Text(ctx, err)
 		return out
 	}
 	cl, err := a.Hub.Named(ctx, d.Upstream)

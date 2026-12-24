@@ -11,9 +11,12 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	"tide/internal/access"
+	"tide/internal/audit"
 	"tide/internal/catalog"
+	"tide/internal/errtext"
 	"tide/internal/i18n"
 	"tide/internal/notify"
 	"tide/internal/rbac"
@@ -184,7 +187,7 @@ func (a *API) putSettings(c *gin.Context) {
 			switch {
 			case err != nil:
 				respond.Fail(c, errcode.New(errcode.UpstreamCheckFailed, "").
-					WithData(gin.H{"error": shorten(err.Error())}))
+					WithData(gin.H{"error": publicError(ctx, err)}))
 				return
 			case !id.CanWrite:
 				respond.Fail(c, errcode.NewKey(errcode.UpstreamCheckFailed, "s.repoReadOnly", id.Username, e.Project))
@@ -205,7 +208,7 @@ func (a *API) putSettings(c *gin.Context) {
 		switch {
 		case err != nil:
 			respond.Fail(c, errcode.New(errcode.UpstreamCheckFailed, "").
-				WithData(gin.H{"error": shorten(err.Error())}))
+				WithData(gin.H{"error": publicError(ctx, err)}))
 			return
 		case !id.CanWrite:
 			respond.Fail(c, errcode.NewKey(errcode.UpstreamCheckFailed, "s.repoReadOnly", id.Username, cfg.Project))
@@ -304,18 +307,16 @@ func (a *API) testNotify(c *gin.Context) {
 			msg = err.Error()
 		}
 		respond.Fail(c, errcode.Wrap(errcode.NotifyTestFailed, err,
-			i18n.T(i18n.From(c.Request.Context()), "s.notifyTestFailed", truncate(msg, maxUpstreamMsg))))
+			i18n.T(i18n.From(c.Request.Context()), "s.notifyTestFailed", errtext.Public(msg))))
 		return
 	}
 	_ = a.PG.Audit.Write(ctx, currentUser(c).Actor(), "settings.notify.test", "notify", "", map[string]any{"channel": ch.Name, "kind": ch.Kind})
 	respond.OK(c, nil)
 }
 
-func truncate(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n]) + "…"
-	}
-	return s
+// publicError is err for data.error, where nothing maps it to a code first.
+func publicError(ctx context.Context, err error) string {
+	return errtext.Recorded(err.Error(), zap.String("request_id", audit.MetaFrom(ctx).RequestID))
 }
 
 func keepMasked(v *string, old string) {
@@ -986,7 +987,7 @@ func testUpstream(ctx context.Context, u settings.Upstream) CheckResult {
 	res := CheckResult{Upstream: u.Name, Checks: []Check{}}
 	add := func(name string, err error, ok string) {
 		if err != nil {
-			res.Checks = append(res.Checks, Check{Name: name, Detail: errcode.From(err).Text(loc)})
+			res.Checks = append(res.Checks, Check{Name: name, Detail: respond.Text(ctx, err)})
 			return
 		}
 		res.Checks = append(res.Checks, Check{Name: name, OK: true, Detail: ok})

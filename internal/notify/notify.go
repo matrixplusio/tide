@@ -24,6 +24,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"tide/internal/errtext"
 	"tide/internal/i18n"
 	"tide/internal/rbac"
 	"tide/internal/release"
@@ -292,6 +293,11 @@ func (n *Notifier) BuildEvent(ctx context.Context, b Build, event string) {
 	if len(targets) == 0 {
 		return
 	}
+	if event == EventBuildStranded {
+		// Tide's reason and Kargo's words. The other build events carry what
+		// the pipeline chose to say, and stay as it said it.
+		b.Detail = errtext.Public(b.Detail)
+	}
 	sys, _ := n.Settings.System(ctx)
 	for _, ch := range targets {
 		if err := n.send(ctx, ch, Message{Build: &b, Event: event, System: sys}); err != nil {
@@ -425,7 +431,7 @@ func (n *Notifier) send(ctx context.Context, ch settings.Channel, msg Message) e
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode >= 300 {
-		return &upstream.HTTPError{Method: http.MethodPost, URL: redactURL(endpoint), Status: resp.StatusCode, Body: string(b)}
+		return upstream.NewHTTPError(req, redactURL(endpoint), resp.StatusCode, string(b))
 	}
 	// Lark answers HTTP 200 with a non-zero code on errors (bad signature, keyword).
 	if ch.Kind == "lark" {
@@ -752,15 +758,15 @@ func itemLines(r *release.Release) string {
 			}
 		}
 		if it.Error != "" {
-			e := []rune(it.Error)
-			if len(e) > 200 {
-				e = append(e[:200], '…')
-			}
-			fmt.Fprintf(&b, "  %s\n", string(e))
+			fmt.Fprintf(&b, "  %s\n", itemError(it, 200))
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
+
+// itemError is an item's failure for a channel. Records made from now on are
+// already cut down; one stored before may still finish its release after.
+func itemError(it release.Item, n int) string { return clip(errtext.Public(it.Error), n) }
 
 func approvalLine(r *release.Release) string {
 	rule := r.ApprovalRule
@@ -807,11 +813,7 @@ func Text(r *release.Release, event string, sys settings.System) string {
 			continue
 		}
 		if it.Error != "" {
-			msg := it.Error
-			if r := []rune(msg); len(r) > 300 {
-				msg = string(r[:300]) + "…"
-			}
-			fmt.Fprintf(&b, "  %s\n", msg)
+			fmt.Fprintf(&b, "  %s\n", itemError(it, 300))
 		}
 	}
 	if sys.BaseURL != "" {

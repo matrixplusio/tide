@@ -231,7 +231,7 @@ web/src/features/<name>     页面、查询、表单 schema
 - 失败时 `data` 为 `null`，**唯一例外**：参数校验失败（`1007`）时 `data.fields` 为字段错误数组。
 - HTTP 状态码同步反映类别（2xx/4xx/5xx），客户端以 `code` 为准。
 - handler 只能用 `respond.OK(c, data)` / `respond.Fail(c, err)` / `respond.Page(c, items, total, p)`；禁止 `c.JSON`（`forbidigo` 拦截 `c.JSON/String/Data/XML/YAML`，只豁免 `respond.go` 与 `server.go` 的 `/healthz`、`/readyz`）。
-- **[Tide]** 上游（Kargo/Argo CD/Registry）返回的错误原文放进 `msg`（产品要求「错误原文，不包装」），但会截断并去除凭据。
+- **[Tide]** 上游（Kargo/Argo CD/Registry）返回的错误放进 `msg` 时不改写，但去掉地址和凭据并截断；记录、通知里的错误文本同样处理，统一走 `internal/errtext`。完整内容只进服务端日志（仍不含凭据），按 `request_id`、发布单号或条目编号查。
 
 ### 4.3 错误码
 

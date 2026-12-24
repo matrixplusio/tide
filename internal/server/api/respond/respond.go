@@ -9,6 +9,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"tide/internal/audit"
+	"tide/internal/errtext"
 	"tide/internal/i18n"
 	"tide/internal/server/api/errcode"
 )
@@ -74,8 +76,26 @@ func Fail(c *gin.Context, err error) {
 			zap.String("user_id", c.GetString("user_id")), zap.Error(errors.Unwrap(e)))
 		msg = i18n.T(loc, "err.internalWithRequestID", rid)
 	}
+	logUpstream(c.GetString("request_id"), e)
 	c.Header("Cache-Control", "no-store")
 	c.AbortWithStatusJSON(e.Code.HTTPStatus(), envelope{Code: e.Code, Msg: msg, Data: data})
+}
+
+// Text is err's message for a failure reported inside an answer that itself
+// succeeded.
+func Text(ctx context.Context, err error) string {
+	e := errcode.From(err)
+	logUpstream(audit.MetaFrom(ctx).RequestID, e)
+	return e.Text(i18n.From(ctx))
+}
+
+// logUpstream keeps what the message leaves out of an upstream's answer.
+func logUpstream(requestID string, e *errcode.Error) {
+	cause := e.Unwrap()
+	if cause == nil || e.Code != errcode.UpstreamError && e.Code != errcode.NotifyTestFailed {
+		return
+	}
+	zap.L().Warn("upstream error", zap.String("request_id", requestID), zap.String("error", errtext.Secrets(cause.Error())))
 }
 
 // FailCode is shorthand for Fail(c, errcode.New(code, msg)).

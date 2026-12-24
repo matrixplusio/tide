@@ -179,7 +179,7 @@ func (c *Client) fetch(ctx context.Context, repo, path, accept string) ([]byte, 
 			}
 		}
 		if resp.StatusCode >= 300 {
-			err := error(&upstream.HTTPError{Method: "GET", URL: u, Status: resp.StatusCode, Body: string(body)})
+			err := error(upstream.NewHTTPError(req, u, resp.StatusCode, string(body)))
 			if unauthorized(resp.StatusCode) {
 				err = fmt.Errorf("%w: %w", ErrUnauthorized, err)
 			}
@@ -223,7 +223,7 @@ func (c *Client) token(ctx context.Context, challenge, scope string) (string, er
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		err := error(&upstream.HTTPError{Method: "GET", URL: realm, Status: resp.StatusCode, Body: string(b)})
+		err := error(upstream.NewHTTPError(req, realm, resp.StatusCode, string(b)))
 		// The token endpoint refusing the credentials is the most common way
 		// an expired registry password shows up, so it must not be lost in
 		// the general "upstream returned an error" bucket.

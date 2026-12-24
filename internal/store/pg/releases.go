@@ -9,9 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"tide/internal/audit"
+	"tide/internal/errtext"
 	"tide/internal/release"
 )
 
@@ -280,6 +282,13 @@ func (r *Releases) AuditConfirmDenied(ctx context.Context, actor audit.Actor, re
 	return r.audit.Write(ctx, actor, "release.confirm.denied", rel.ID, rel.JiraTicket, r.detail(ctx, rel, map[string]any{"error": reason}))
 }
 
+// CancelFailed cancels a release that could not be started. The reason is an
+// error rather than a person's words, which Cancel keeps as they were typed.
+func (r *Releases) CancelFailed(ctx context.Context, actor audit.Actor, id, step string, cause error) error {
+	_, err := r.Cancel(ctx, actor, id, errtext.Recorded(step+" failed: "+cause.Error(), zap.String("release", id)))
+	return err
+}
+
 func (r *Releases) Cancel(ctx context.Context, actor audit.Actor, id, why string) (*release.Release, error) {
 	err := r.tx(ctx, func(tx *Releases) error {
 		cur, err := tx.lock(ctx, id)
@@ -510,11 +519,14 @@ func (r *Releases) MarkReverting(ctx context.Context, item release.Item, ref str
 	})
 }
 
-// FinishItem records a terminal item status and audits it.
+// FinishItem records a terminal item status and audits it. Every failure an
+// executor reports ends here, on its way to the release page, the audit log
+// and the channels, so this is where its text is cut down for them.
 func (r *Releases) FinishItem(ctx context.Context, item release.Item, status release.ItemStatus, errText string) error {
 	if !release.CanTransitionItem(item.Status, status) {
 		return fmt.Errorf("%w: item %s → %s", release.ErrInvalidTransition, item.Status, status)
 	}
+	errText = errtext.Recorded(errText, zap.String("release", item.ReleaseID), zap.Int64("item", item.ID))
 	return r.tx(ctx, func(tx *Releases) error {
 		res := tx.db.Exec(`UPDATE release_items SET status = $2, error = NULLIF($3, ''), finished_at = now()
 			WHERE id = $1 AND status = $4`, item.ID, status, errText, item.Status)

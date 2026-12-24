@@ -8,6 +8,7 @@ import (
 	"tide/internal/auth"
 	"tide/internal/catalog"
 	"tide/internal/ci"
+	"tide/internal/errtext"
 	"tide/internal/i18n"
 	"tide/internal/plan"
 	"tide/internal/release"
@@ -18,9 +19,6 @@ import (
 	"tide/internal/upstream/kargo"
 	"tide/internal/validate"
 )
-
-// maxUpstreamMsg bounds upstream error text shown to users.
-const maxUpstreamMsg = 800
 
 func init() { errcode.Register(mapDomainError) }
 
@@ -125,12 +123,9 @@ func mapDomainError(err error) *errcode.Error {
 	case errors.Is(err, kargo.ErrNotConfigured):
 		return errcode.NewKey(errcode.NotManagedByKargo, "err.upstreamReadOnly")
 	case errors.As(err, &he):
-		// Shown verbatim (product rule: original upstream text), bounded.
-		msg := he.Error()
-		if r := []rune(msg); len(r) > maxUpstreamMsg {
-			msg = string(r[:maxUpstreamMsg]) + "…"
-		}
-		return errcode.Wrap(errcode.UpstreamError, err, msg)
+		// The upstream's own words (product rule), less where it lives;
+		// respond logs the whole of it with the request id.
+		return errcode.Wrap(errcode.UpstreamError, err, errtext.Public(he.Error()))
 	case errors.Is(err, context.DeadlineExceeded):
 		return errcode.Wrap(errcode.UpstreamTimeout, err, "")
 	}

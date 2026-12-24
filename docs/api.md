@@ -14,7 +14,7 @@ Accept-Language: en     → {"code":1002,"msg":"Please sign in"}
 Accept-Language: zh-CN  → {"code":1002,"msg":"请先登录"}
 ```
 
-两个例外不翻译：上游（Kargo / Argo CD / Registry）错误原文按下面 4002 / 5002 的约定原样透传；
+两个例外不翻译：上游（Kargo / Argo CD / Registry）的错误按下面 4002 / 5002 的约定不翻译，去掉地址和凭据并截断后透传；
 审计记录的 action 与 detail 固定英文（留证材料应当与读者无关）。详见 `docs/designs/i18n.md`。
 
 ## 错误码
@@ -77,7 +77,7 @@ Accept-Language: zh-CN  → {"code":1002,"msg":"请先登录"}
 | 3020 | 403 | 该环境未开启 CI 触发发布 | 环境的 `ci` 为 `off`（默认）；该环境的 Kargo Stage 从上游 Stage 取货（不是 `sources.direct`）时也用这个码，msg 说明新镜像到不了这个环境 |
 | **上游与服务目录** ||||
 | 4001 | 503 | 还没有配置上游 | |
-| 4002 | 502 | 上游返回错误 | msg 为上游错误原文（截断） |
+| 4002 | 502 | 上游返回错误 | msg 为上游的错误，去掉地址和凭据并截断（800 字符）；完整内容在服务端日志，按 `request_id` 查 |
 | 4003 | 504 | 上游响应超时 | |
 | 4004 | 422 | 上游连通性检查未通过，未保存 | `data.results` 为检查结果（此码例外带 data） |
 | 4005 | 404 | 服务不存在 | |
@@ -86,7 +86,7 @@ Accept-Language: zh-CN  → {"code":1002,"msg":"请先登录"}
 | 4008 | 409 | 服务名有冲突，不能发起变更 | msg 带冲突说明，见 `Service.conflicts` |
 | **设置** ||||
 | 5001 | 404 | 未知的设置项 | |
-| 5002 | 502 | 测试消息发送失败 | msg 为渠道返回的错误原文（截断） |
+| 5002 | 502 | 测试消息发送失败 | msg 为渠道返回的错误，处理同 4002 |
 
 ## 公共
 
@@ -234,7 +234,7 @@ Telegram 渠道调用 `sendMessage`，`parse_mode` 为 `HTML`，内容与飞书�
 还早的，这个字段整个不出现。
 
 `UpstreamStatus.registryFailed / registryError / registryAuth`：本次读镜像元数据失败的个数、
-其中一条错误原文（截断 300 字符）、以及这些失败是不是**认证被拒**。失败不影响服务列表，
+其中一条错误（处理同 4002）、以及这些失败是不是**认证被拒**。失败不影响服务列表，
 只让语义版本、构建时间这些字段变空；`registryAuth: true` 表示换凭据能解决，网络等不来。
 
 `UpstreamStatus.catalog = { applications, kept, noEnv, otherEnv }` 是这个上游本次读到的

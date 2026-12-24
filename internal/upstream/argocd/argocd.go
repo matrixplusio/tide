@@ -327,7 +327,7 @@ func (c *Client) Logs(ctx context.Context, app, namespace, pod, container string
 		for sc.Scan() {
 			b.WriteString(sc.Text())
 		}
-		return nil, &upstream.HTTPError{Method: "GET", URL: req.URL.Path, Status: resp.StatusCode, Body: b.String()}
+		return nil, upstream.NewHTTPError(req, req.URL.Path, resp.StatusCode, b.String())
 	}
 	// The endpoint streams one JSON object per line.
 	var lines []LogLine

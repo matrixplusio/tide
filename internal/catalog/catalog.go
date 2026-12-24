@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"tide/internal/cache"
+	"tide/internal/errtext"
 	"tide/internal/i18n"
 	"tide/internal/metrics"
 	"tide/internal/settings"
@@ -863,7 +864,7 @@ func kargoReachable(ctx context.Context, c *Clients, projects map[string]bool, v
 		zap.L().Debug("kargo version unknown; reachable over REST", zap.String("upstream", c.Name), zap.String("version_error", versionErr))
 		return true, ""
 	}
-	return false, err.Error()
+	return false, errtext.Recorded(err.Error(), zap.String("upstream", c.Name))
 }
 
 // buildUpstream degrades per call: an unreachable Kargo or Argo CD is recorded
@@ -889,7 +890,7 @@ func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalo
 	Parallel(2, func() {
 		var err error
 		if apps, err = c.ArgoCD.ListApplications(ctx); err != nil {
-			st.ArgoCDError = err.Error()
+			st.ArgoCDError = errtext.Recorded(err.Error(), zap.String("upstream", c.Name))
 			return
 		}
 		st.ArgoCDOK = true
@@ -902,7 +903,7 @@ func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalo
 		}
 		v, err := c.Kargo.GetVersionInfo(ctx)
 		if err != nil {
-			st.KargoError = err.Error()
+			st.KargoError = errtext.Recorded(err.Error(), zap.String("upstream", c.Name))
 			return
 		}
 		st.KargoOK, st.KargoVersion = true, v
@@ -955,7 +956,9 @@ func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalo
 		}
 	}
 	tImages := time.Now()
-	st.RegistryFailed, st.RegistryError, st.RegistryAuth = h.fillVersions(ctx, c, deps)
+	var registryErr string
+	st.RegistryFailed, registryErr, st.RegistryAuth = h.fillVersions(ctx, c, deps)
+	st.RegistryError = errtext.Public(registryErr)
 	dImages := time.Since(tImages)
 	zap.L().Info("catalog: upstream read",
 		zap.String("upstream", c.Name),
@@ -966,7 +969,7 @@ func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalo
 	if st.RegistryFailed > 0 {
 		zap.L().Warn("catalog: image metadata unavailable",
 			zap.String("upstream", c.Name), zap.Int("failed", st.RegistryFailed),
-			zap.Bool("authentication", st.RegistryAuth), zap.String("error", st.RegistryError))
+			zap.Bool("authentication", st.RegistryAuth), zap.String("error", errtext.Secrets(registryErr)))
 	}
 	return st, deps
 }
@@ -1238,7 +1241,7 @@ func (h *Hub) fillVersions(ctx context.Context, c *Clients, deps []rawDeployment
 				// the first failure: it names something a person can go and
 				// fix, where a timeout usually names a symptom of it.
 				if message == "" || (isAuth && !auth) {
-					message, auth = truncateError(err.Error()), isAuth
+					message, auth = err.Error(), isAuth
 				}
 				mu.Unlock()
 				return
@@ -1293,16 +1296,6 @@ func (h *Hub) tagShape(ctx context.Context) *regexp.Regexp {
 		return nil
 	}
 	return re
-}
-
-// truncateError keeps the upstream's own words but not all of them: registry
-// bodies can be long, and this one ends up on a page.
-func truncateError(s string) string {
-	const limit = 300
-	if len(s) <= limit {
-		return s
-	}
-	return s[:limit] + "…"
 }
 
 // Inspect reads image metadata, caching by digest.

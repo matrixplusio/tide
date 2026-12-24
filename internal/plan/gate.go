@@ -4,7 +4,10 @@ import (
 	"context"
 	"time"
 
+	"go.uber.org/zap"
+
 	"tide/internal/catalog"
+	"tide/internal/errtext"
 	"tide/internal/i18n"
 	"tide/internal/release"
 )
@@ -90,7 +93,8 @@ func (g *Gate) apply(ctx context.Context, hub *catalog.Hub, cands *Candidates) {
 	if g.Problem == "" {
 		var err error
 		if ok, err = g.verified(ctx, hub); err != nil {
-			g.Problem = i18n.T(i18n.Default, "pl.gateReadFailed", g.Label, err.Error())
+			g.Problem = i18n.T(i18n.Default, "pl.gateReadFailed", g.Label, errtext.Recorded(err.Error(),
+				zap.String("upstream", g.Upstream), zap.String("project", g.Project), zap.String("stage", g.Stage)))
 		}
 	}
 	g.mark(cands, ok)
