@@ -1100,6 +1100,7 @@ const zhCN = {
     orderOnly: '执行顺序',
     filterLabel: '缩小列表',
     servicesSelected: '服务 · 已选 {{count}}',
+    turnedReadOnly: '{{count}} 个服务刷新后变成只读，已取消勾选：{{list}}',
     noMatchingServices: '没有符合条件的服务',
     orderNote: '执行顺序相同的服务并行执行；顺序大的等顺序小的全部结束（新版本 Pod 全部就绪）再开始，前面有失败则后面跳过。',
     approvalNote: '{{env}} 需要审批（{{rule}}）：{{who}}，确认后等待审批，通过后立即执行。',

@@ -1098,6 +1098,7 @@ const en: Messages = {
     orderOnly: 'Order',
     filterLabel: 'Narrow the list',
     servicesSelected: 'Services · {{count}} selected',
+    turnedReadOnly: 'Unpicked after a refresh because they became read-only ({{count}}): {{list}}',
     noMatchingServices: 'No services match',
     orderNote: 'Services with the same order run together; a higher order waits for every lower one to finish (all new pods ready), and is skipped when an earlier one failed.',
     approvalNote: '{{env}} needs approval ({{rule}}): {{who}}. After you confirm it waits for approval and runs as soon as it is approved.',

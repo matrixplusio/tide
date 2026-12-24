@@ -1,6 +1,6 @@
 import { i18n } from '../../lib/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useFieldArray, useForm, type UseFormReturn } from 'react-hook-form'
@@ -141,18 +141,46 @@ export function BatchPage() {
   const { register, handleSubmit, formState, control, setValue, getValues } = form
   const rows = useFieldArray({ control, name: 'rows' })
 
-  // A different scope is a different list: start the selection over.
-  const scopeKey = `${env}|${effectiveKind}|${effectiveProject}|${effectiveType}|${list.map((s) => s.name).join(',')}`
+  // Picked services a refresh found read-only, unpicked since the scope was set.
+  const [turnedReadOnly, setTurnedReadOnly] = useState<string[]>([])
+  const scopeKey = `${env}|${effectiveKind}|${effectiveProject}|${effectiveType}`
+  const built = useRef<{ scopeKey: string; imported: typeof imported } | null>(null)
   useEffect(() => {
-    // A config sync starts with every service that has unsynced git changes picked.
-    // Never a row that cannot be changed: it would sit checked behind a
-    // disabled box, and take the whole batch down with it on submit.
-    const pick = (s: (typeof list)[number]) => !s.envs[env]?.readOnly && (!!imported?.[s.name] || (effectiveKind === 'sync' && s.envs[env]?.sync === 'OutOfSync' && !s.conflicts?.length))
-    setValue('rows', list.map((s): BatchRow => ({ service: s.name, selected: pick(s), freight: imported?.[s.name]?.freight ?? '', sequence: imported?.[s.name]?.sequence ?? '1' })))
-    setFormError(null)
-    // list is derived from scopeKey's parts
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKey, imported])
+    const refreshed = built.current?.scopeKey === scopeKey && built.current.imported === imported
+    built.current = { scopeKey, imported }
+    if (!refreshed) {
+      // A different scope is a different list: start the selection over.
+      // A config sync starts with every service that has unsynced git changes picked.
+      // Never a row that cannot be changed: it would sit checked behind a
+      // disabled box, and take the whole batch down with it on submit.
+      const pick = (s: (typeof list)[number]) => !s.envs[env]?.readOnly && (!!imported?.[s.name] || (effectiveKind === 'sync' && s.envs[env]?.sync === 'OutOfSync' && !s.conflicts?.length))
+      setValue('rows', list.map((s): BatchRow => ({ service: s.name, selected: pick(s), freight: imported?.[s.name]?.freight ?? '', sequence: imported?.[s.name]?.sequence ?? '1' })))
+      setFormError(null)
+      setTurnedReadOnly([])
+      return
+    }
+    // The same scope read again: what was picked by hand stays picked.
+    const before = getValues('rows')
+    const readOnly = new Set(list.filter((s) => s.envs[env]?.readOnly).map((s) => s.name))
+    const dropped = before.filter((r) => r.selected && readOnly.has(r.service)).map((r) => r.service)
+    if (before.length === list.length && list.every((s, i) => s.name === before[i]?.service)) {
+      // One field at a time: replacing the rows would take the focus from
+      // whoever is typing in one of them.
+      before.forEach((r, i) => {
+        if (dropped.includes(r.service)) setValue(`rows.${i}.selected`, false)
+      })
+    } else {
+      const byName = new Map(before.map((r) => [r.service, r]))
+      // A service new to the list is left for the person to pick: a refresh
+      // in the background must not add to a batch.
+      setValue('rows', list.map((s): BatchRow => {
+        const r = byName.get(s.name)
+        return r ? { ...r, selected: r.selected && !readOnly.has(s.name) } : { service: s.name, selected: false, freight: '', sequence: '1' }
+      }))
+      setFormError(null)
+    }
+    if (dropped.length > 0) setTurnedReadOnly((v) => [...new Set([...v, ...dropped])])
+  }, [scopeKey, imported, list, env, effectiveKind, getValues, setValue])
 
   // Read on every change of environment; a batch sent from this page updates it on the way out.
   const last = useMemo(() => loadLastBatch(env), [env])
@@ -383,6 +411,11 @@ export function BatchPage() {
             </Group>
 
             <GroupHeader right={selectedCount > 0 ? <span className="muted">{effectiveKind === 'image' ? t('batch.targetAndOrder') : t('batch.orderOnly')}</span> : undefined}>{t('batch.servicesSelected', { count: selectedCount })}</GroupHeader>
+            {turnedReadOnly.length > 0 && (
+              <div className="fhint" role="status">
+                <div className="orange">{t('batch.turnedReadOnly', { count: turnedReadOnly.length, list: turnedReadOnly.join(t('scope.listSeparator')) })}</div>
+              </div>
+            )}
             {list.length > 0 && (
               <div className="btnrow filters" role="search" aria-label={t('batch.filterLabel')} style={{ marginTop: 0, marginBottom: 4 }}>
                 {domains.length > 1 && (
