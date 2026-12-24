@@ -88,7 +88,7 @@ export function ServicesPage() {
     }
     return { groups: [...out].sort(([a], [b]) => a.localeCompare(b)), outOfScope }
   }, [data.data, q, params, dims, domain, project, env, envs, unhealthy])
-  const total = data.data?.services.length ?? 0
+  const total = services.length
   const projects = [...new Set(services.map((s) => s.project ?? '').filter(Boolean))].sort()
   const domains = [...new Set(services.filter((s) => !project || s.project === project).map((s) => s.domain))].sort()
   const scoped = !!(project || domain || env || unhealthy || (dims ?? []).some((d) => params.get(d.key)))

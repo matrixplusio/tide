@@ -676,7 +676,9 @@ func mergeServices(deps []rawDeployment) []Service {
 	slices.SortFunc(deps, func(a, b rawDeployment) int {
 		return cmp.Or(strings.Compare(a.Service, b.Service), strings.Compare(a.Env, b.Env), strings.Compare(a.Upstream, b.Upstream), strings.Compare(a.App, b.App))
 	})
-	var out []Service
+	// Never nil: the services API sends this as-is, and an empty upstream must
+	// read as an empty list, not null.
+	out := []Service{}
 	for i := 0; i < len(deps); {
 		j := i
 		for j < len(deps) && deps[j].Service == deps[i].Service {

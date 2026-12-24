@@ -151,6 +151,18 @@ func TestDimensionsFromArgoProject(t *testing.T) {
 	}
 }
 
+// Regression: an upstream that lists no Applications produced a nil slice,
+// the API sent "services": null, and the services page crashed on it.
+func TestMergeServicesEmptyIsAList(t *testing.T) {
+	b, err := json.Marshal(Snapshot{Services: mergeServices(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`"services":\[\]`).Match(b) {
+		t.Fatalf("empty catalog must encode as [], got %s", b)
+	}
+}
+
 func TestMergeServicesConflicts(t *testing.T) {
 	dep := func(service, env, project, app, upstream string) rawDeployment {
 		return rawDeployment{Deployment: Deployment{Service: service, Env: env, Project: project, App: app, Upstream: upstream}, dimensions: map[string]string{}}
