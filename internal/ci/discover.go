@@ -118,16 +118,24 @@ func (s *Service) discover(ctx context.Context) {
 	ctx = plan.WithMemo(ctx, plan.NewMemo())
 	var jobs []discoverJob
 	for _, r := range on {
-		for _, svc := range snap.Services {
-			d := svc.Envs[r.env.Name]
-			if d == nil || d.KargoProject == "" || d.KargoStage == "" {
-				continue
-			}
-			jobs = append(jobs, discoverJob{tok: r.tok, env: r.env.Name, d: d})
-		}
+		jobs = append(jobs, discoverJobs(snap, r.env.Name, r.tok)...)
 	}
 	next := sweep(ctx, jobs, int(s.discoverFrom.Load()), discoverRead, discoverBudget, s.discoverService)
 	s.discoverFrom.Store(int64(next))
+}
+
+// discoverJobs lists the services in env discovery can look at: those
+// released through a Kargo Stage. A read-only upstream has none to look at.
+func discoverJobs(snap *catalog.Snapshot, env string, tok *pg.CIToken) []discoverJob {
+	var jobs []discoverJob
+	for _, svc := range snap.Services {
+		d := svc.Envs[env]
+		if d == nil || d.ReadOnly || d.KargoProject == "" || d.KargoStage == "" {
+			continue
+		}
+		jobs = append(jobs, discoverJob{tok: tok, env: env, d: d})
+	}
+	return jobs
 }
 
 type discoverJob struct {

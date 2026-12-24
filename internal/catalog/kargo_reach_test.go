@@ -2,11 +2,13 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"tide/internal/settings"
 	"tide/internal/upstream/kargo"
 )
 
@@ -68,5 +70,41 @@ func TestKargoThatAnswersNothingIsStillDown(t *testing.T) {
 	c = fakeKargo(t, http.StatusForbidden, http.StatusOK)
 	if ok, _ := kargoReachable(ctx, c, nil, "version: 405"); ok {
 		t.Error("nothing could be read, yet Kargo was taken as usable")
+	}
+}
+
+// An upstream saved with Argo CD alone is read-only: its services are listed
+// and marked so, nothing asks a Kargo, and the missing Kargo is not reported
+// as one that is down.
+func TestAnUpstreamWithoutKargoIsListedReadOnly(t *testing.T) {
+	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/applications":
+			_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"cart-dev","annotations":{"kargo.akuity.io/authorized-stage":"acme:dev"}},
+				"spec":{"destination":{"namespace":"acme-dev"}},"status":{"resources":[{"kind":"Deployment","name":"cart"}]}}]}`))
+		case "/api/version":
+			_, _ = w.Write([]byte(`{"Version":"v3.6.7"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(argo.Close)
+	c := Build(settings.Upstream{Name: "acme", ArgoCDURL: argo.URL, ArgoCDToken: "t0ken"}, []string{"dev"})
+	if c.Kargo.Configured() {
+		t.Fatal("no Kargo address, yet the client says it has one")
+	}
+	h := &Hub{}
+	st, deps := h.buildUpstream(context.Background(), c, settings.DefaultCatalog())
+	if st.KargoConfigured || st.KargoOK || st.KargoError != "" {
+		t.Errorf("status: configured=%v ok=%v error=%q, want not configured and no error", st.KargoConfigured, st.KargoOK, st.KargoError)
+	}
+	if !st.ArgoCDOK || len(deps) != 1 {
+		t.Fatalf("argocd ok=%v deployments=%d stats=%+v, want the one Application listed", st.ArgoCDOK, len(deps), st.Catalog)
+	}
+	if !deps[0].ReadOnly {
+		t.Errorf("deployment on an upstream without Kargo is not marked read-only: %+v", deps[0].Deployment)
+	}
+	if _, err := c.Kargo.ListProjects(context.Background()); !errors.Is(err, kargo.ErrNotConfigured) {
+		t.Errorf("calling the missing Kargo: %v, want ErrNotConfigured", err)
 	}
 }

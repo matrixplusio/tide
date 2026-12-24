@@ -150,10 +150,10 @@ export function UpstreamsForm({ initial }: { initial: { items: Upstream[] | null
               <FormField label={t('upstreamForm.name')} error={e?.name?.message} required>
                 {(p) => <Input {...p} {...register(`items.${i}.name`)} mono placeholder="onprem" autoComplete="off" spellCheck={false} />}
               </FormField>
-              <FormField label={t('upstreamForm.kargoUrl')} error={e?.kargoUrl?.message} required>
+              <FormField label={t('upstreamForm.kargoUrl')} error={e?.kargoUrl?.message} hint={t('upstreamForm.kargoUrlHint')}>
                 {(p) => <Input {...p} {...register(`items.${i}.kargoUrl`)} mono type="url" inputMode="url" placeholder="https://kargo.example.com" autoComplete="off" />}
               </FormField>
-              <FormField label={t('upstreamForm.kargoToken')} error={e?.kargoToken?.message} required hint={t('upstreamForm.kargoTokenHint')}>
+              <FormField label={t('upstreamForm.kargoToken')} error={e?.kargoToken?.message} hint={t('upstreamForm.kargoTokenHint')}>
                 {(p) => <PasswordInput {...p} {...register(`items.${i}.kargoToken`)} className="mono" autoComplete="off" />}
               </FormField>
               <FormField label={t('upstreamForm.kargoExpires')} error={e?.kargoExpires?.message} hint={t('upstreamForm.expiresHint')}>

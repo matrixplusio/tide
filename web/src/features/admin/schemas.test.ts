@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bindingSchema, bindingSubject, catalogSchema, environmentsSchema, envSelectorsIssue, mapListField, notifySchema, parseServices, releasePolicySchema, securitySchema, servicesIssue } from './schemas'
+import { bindingSchema, bindingSubject, catalogSchema, environmentsSchema, envSelectorsIssue, mapListField, notifySchema, parseServices, releasePolicySchema, securitySchema, servicesIssue, upstreamsSchema } from './schemas'
 
 const security = {
   sessionTtlMinutes: '60',
@@ -142,5 +142,29 @@ describe('environmentsSchema', () => {
     const off = environmentsSchema.safeParse({ items: [{ ...env('dev'), discover: 'token-1' }] })
     expect(issues(off)).toEqual({ 'items.0.discover': '仓库发现的结果按 CI 处理，CI 触发方式不能是「关闭」' })
     expect(environmentsSchema.safeParse({ items: [{ ...env('dev'), ci: 'approve', discover: 'token-1' }] }).success).toBe(true)
+  })
+})
+
+// Kargo is optional — without it the upstream is read-only — but its address
+// and token go together. The server enforces the same; this is the early word.
+describe('upstreamsSchema', () => {
+  const item = (kargoUrl: string, kargoToken: string) => ({
+    name: 'acme', kargoUrl, kargoToken, argocdUrl: 'https://argocd.example.com', argocdToken: 't0ken',
+    registryUrl: '', registryUser: '', registryToken: '', kargoExpires: '', argocdExpires: '', registryExpires: '', insecureTls: false, grafanaUrl: '',
+  })
+  const paths = (kargoUrl: string, kargoToken: string) => {
+    const r = upstreamsSchema.safeParse({ items: [item(kargoUrl, kargoToken)] })
+    return r.success ? [] : r.error.issues.map((i) => i.path.join('.'))
+  }
+  it('accepts Argo CD alone, and both together', () => {
+    expect(paths('', '')).toEqual([])
+    expect(paths('https://kargo.example.com', 't0ken')).toEqual([])
+  })
+  it('refuses half a Kargo', () => {
+    expect(paths('https://kargo.example.com', '')).toEqual(['items.0.kargoToken'])
+    expect(paths('', 't0ken')).toEqual(['items.0.kargoUrl'])
+  })
+  it('lets the masked stored token through once the address is cleared', () => {
+    expect(paths('', '••••••')).toEqual([])
   })
 })

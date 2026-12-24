@@ -15,6 +15,7 @@ import (
 	"tide/internal/setup"
 	"tide/internal/store/pg"
 	"tide/internal/upstream"
+	"tide/internal/upstream/kargo"
 	"tide/internal/validate"
 )
 
@@ -118,6 +119,8 @@ func mapDomainError(err error) *errcode.Error {
 		return errcode.New(errcode.NoUpstreams, "")
 	case errors.Is(err, plan.ErrNotManaged):
 		return errcode.New(errcode.NotManagedByKargo, "")
+	case errors.Is(err, kargo.ErrNotConfigured):
+		return errcode.NewKey(errcode.NotManagedByKargo, "err.upstreamReadOnly")
 	case errors.As(err, &he):
 		// Shown verbatim (product rule: original upstream text), bounded.
 		msg := he.Error()

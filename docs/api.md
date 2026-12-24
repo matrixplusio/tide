@@ -82,7 +82,7 @@ Accept-Language: zh-CN  → {"code":1002,"msg":"请先登录"}
 | 4004 | 422 | 上游连通性检查未通过，未保存 | `data.results` 为检查结果（此码例外带 data） |
 | 4005 | 404 | 服务不存在 | |
 | 4006 | 404 | 服务未部署到该环境 | |
-| 4007 | 400 | 该环境未被 Kargo 管理 | |
+| 4007 | 400 | 该环境未被 Kargo 管理 | 服务所在上游没配 Kargo（只读上游）时也是这个码，msg 写明上游名 |
 | 4008 | 409 | 服务名有冲突，不能发起变更 | msg 带冲突说明，见 `Service.conflicts` |
 | **设置** ||||
 | 5001 | 404 | 未知的设置项 | |
@@ -225,6 +225,8 @@ Telegram 渠道调用 `sendMessage`，`parse_mode` 为 `HTML`，内容与飞书�
 
 `Service.envs[env].tag / digest / freight` 是 Kargo 记录的当前版本，新发布单以它为起点。
 `running` 只在实际运行的版本和它不一致、且不是发布进行中时出现（Argo CD 已同步、没有进行中的操作和晋级、不在滚动中），值是 Pod 实际运行的 tag。蓝绿或金丝雀在 Tide 之外被中止、或有人绕过 Kargo 改了版本时会这样；页面显示实际运行的版本，并标出 Kargo 的记录。
+
+`UpstreamStatus.kargoConfigured` 为 `false` 表示只读上游，此时 `kargoOk` 也是 `false`，但不算故障、没有 `kargoError`。`Deployment.readOnly` 为 `true` 表示它所在上游是只读的。
 
 `UpstreamStatus.expiring = CredentialExpiry[]`（`{ upstream, kind, expires, days }`，`kind` 为
 `kargo` / `argocd` / `registry`，`days` 过期后为负）列出 14 天内到期的上游凭据，按剩余天数升序。
@@ -651,7 +653,7 @@ POST `{ id, name, description, permissions }`；PUT `{ name, description, permis
 | `release` | settings.manage | 发布策略 |
 | `system` | settings.manage | 通用 |
 
-- `Upstream = { name, kargoUrl, kargoToken🔒, argocdUrl, argocdToken🔒, registryUrl, registryUser, registryToken🔒, insecureTls, grafanaUrl? }`
+- `Upstream = { name, kargoUrl, kargoToken🔒, argocdUrl, argocdToken🔒, registryUrl, registryUser, registryToken🔒, insecureTls, grafanaUrl? }`：Argo CD 必填；Kargo 地址和 token 要么都填，要么都留空。都留空的是**只读上游**：服务、健康状态、资源和 Pod 照常从 Argo CD 读，但发版、回滚、同步、重启、扩缩容、蓝绿、CI 上报、仓库发现和 `/ci/registry` 都不作用于它上面的服务（建单返回 4007）。清空 Kargo 地址保存时，已存的 Kargo token 和到期日一并丢弃；只填 token 不填地址报 `items.N.kargoUrl`。
 - `Environment = { name, displayName, tier: Tier, description, upstream, promotesFrom, ci, discover? }`：`name` 规则 `^[a-z][a-z0-9-]{0,31}$`；`displayName` ≤ 32；`description` ≤ 200；`upstream` 可为空（未接入），非空时必须存在；`promotesFrom` 可为空，非空时必须是排在它前面的环境（跨站点验证来源，见候选制品 `gate`）；`ci` ∈ `off`（默认，拒绝 CI 调用）/ `notify`（只让 Kargo 立即去发现新镜像，找到后上报记为 `ready`，不建单；发布策略的 Jira、原因、封版不适用）/ `approve`（建单等人确认）/ `auto`（直接发布，该环境若配了审批规则仍走审批）；`discover` 为 CI 令牌 ID，非空即开启仓库发现：流水线通知不到 Tide 时，Tide 每分钟自己读一次该环境各服务（只限直接从 Warehouse 取镜像的 Stage）的 Freight，每个服务每轮至多把一个新镜像按收到该令牌的 CI 通知处理：开启后出现的最新一个，且不是当前在跑的、也不比它构建得早（Warehouse 重建时旧镜像会以新时间重现，这样不会回滚）；「在跑的」以本轮读到的 Stage 为准，其构建时间优先取其 Freight，读不到时才用目录里同仓库、有 digest 的在跑镜像，且仅当目录看到的就是这条 Freight 时（别的仓库的镜像如 sidecar、仓库里查不到的占位镜像都不算在跑）；构建时间仍读不到（镜像仓库不可达、限流、镜像没写构建时间）时不上报，等读到再报，日志里对每个镜像告警一次（已由流水线报过的除外）。镜像须带真实构建时间：可复现构建（构建时间固定为 1970、1980 年）的镜像防回滚不起作用。发现在单独的后台循环里跑，不耽误 CI 通知的处理；每个服务读取限时 20 秒，读取超时（含镜像标签）不建单、下轮重试，某个上游超时后本轮跳过它的其余服务；每轮约 50 秒内开始的服务做完为止，没轮到的下一轮先看。同一服务、环境、digest 已有通知（含流水线以自定义幂等键发来的）就不再建；与 `/ci/registry` 触发的读同时判断同一服务时，后来的跳过、下轮再看；开启时已有的不算；关掉或吊销令牌后再开从当时重新算起。令牌须存在且未吊销，`ci` 不能为 `off`；开启、换令牌，以及已开启时改 `ci` 或 `upstream`，需要 `ci.manage` 或 `settings.manage`；吊销令牌即停止。开启后，发布的门槛是镜像仓库的推送权限而不是 CI 令牌：能往被监视仓库推镜像就能触发发布（`auto` 直接发），镜像标签里的提交人、原因、Jira 都由推镜像的人写，未经认证。审计 `ci.intake` 的 `source` 为 `discovery`（流水线为 `pipeline`，由 `/ci/registry` 触发的为 `registry`）。镜像仓库可另配推送 webhook 指向 `/ci/registry`（认证头用同一个令牌），新镜像不用等下一轮，见该端点。构建信息取自镜像标签：`org.opencontainers.image.revision`（提交）、`org.opencontainers.image.source`（仓库）、`tide.io/pipeline`、`tide.io/actor`、`tide.io/reason`、`tide.io/jira`，不合格式的值丢弃
 - `Dimension = { key, name, label, values: { value, name }[] }`：`key` 规则 `^[a-z][a-z0-9-]{0,31}$`（不能是 `q`、`domain`），`name` ≤ 16，`label` 为合法 Kubernetes label 键且各维度不重复，最多 5 个维度、每个 50 个取值。
 - `Channel = { name, kind: "lark" | "teams" | "webhook" | "telegram", url🔒, secret🔒, chatId?, threadId?, enabled }`：`name` ≤ 32 唯一。`telegram` 不填 `url`（填了拒收），固定发往 Telegram Bot API：`secret` 为机器人 Token（必填，形如 `123456:ABC-xyz`），`chatId` 为数字（群组为负数）或 `@频道名`，`threadId` 为开了话题的群里的话题 ID（可省）；其余类型不能填 `chatId`、`threadId`。渠道改了类型时，原类型保存的 `url`、`secret` 不再沿用：提交打码值会被拒绝，须重新填写。

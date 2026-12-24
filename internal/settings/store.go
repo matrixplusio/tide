@@ -61,6 +61,11 @@ type Upstream struct {
 	GrafanaURL string `json:"grafanaUrl,omitempty"`
 }
 
+// HasKargo reports whether the upstream has a Kargo to release through. One
+// without is read-only: Argo CD alone lists and watches services, but every
+// release and operation goes through a Kargo Stage.
+func (u Upstream) HasKargo() bool { return u.KargoURL != "" }
+
 // ExpiryWarnDays is how early a credential's expiry starts being mentioned.
 // Two weeks is long enough to get a new token issued through whatever process
 // owns it, and short enough that a credential rotated monthly is not
@@ -511,6 +516,18 @@ type Notify struct {
 // dropUnused clears what a channel's kind does not use. Keeping secrets
 // would otherwise carry a URL saved on a Telegram channel forward for good,
 // with nothing able to send it back empty.
+// dropUnused forgets the Kargo credential of an upstream whose Kargo was
+// removed. A blank token means "keep" to Save, so without this the old token
+// would stay stored, encrypted and unused, after its address was cleared.
+func (u *Upstreams) dropUnused() {
+	for i := range u.Items {
+		if !u.Items[i].HasKargo() {
+			u.Items[i].KargoToken = ""
+			u.Items[i].KargoExpires = ""
+		}
+	}
+}
+
 func (n *Notify) dropUnused() {
 	for i := range n.Channels {
 		if n.Channels[i].Kind == "telegram" {
@@ -793,6 +810,9 @@ func (s *Store) Save(ctx context.Context, tx *pg.Store, actor audit.Actor, secti
 	}
 	if n, ok := next.(*Notify); ok {
 		n.dropUnused()
+	}
+	if u, ok := next.(*Upstreams); ok {
+		u.dropUnused()
 	}
 	changed := diffSecrets(reflect.ValueOf(next), reflect.ValueOf(prev), "")
 	enc := deepCopy(next)

@@ -141,7 +141,7 @@ func pushJobs(snap *catalog.Snapshot, tok *pg.CIToken, envs []string, pushes []P
 	for _, env := range envs {
 		for _, svc := range snap.Services {
 			d := svc.Envs[env]
-			if d == nil || d.KargoProject == "" || d.KargoStage == "" {
+			if d == nil || d.ReadOnly || d.KargoProject == "" || d.KargoStage == "" {
 				continue
 			}
 			for _, p := range pushes {

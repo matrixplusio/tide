@@ -23,6 +23,7 @@ import (
 	"tide/internal/release"
 	"tide/internal/settings"
 	"tide/internal/store/pg"
+	"tide/internal/upstream/kargo"
 )
 
 // Defaults for how patiently an intake waits for its freight. A warehouse
@@ -342,7 +343,7 @@ func (s *Service) warehousesFor(ctx context.Context, service, env string) (c *ca
 		return nil, "", nil, false
 	}
 	d := deploymentIn(snap, service, env)
-	if d == nil || d.KargoProject == "" || d.KargoStage == "" {
+	if d == nil || d.ReadOnly || d.KargoProject == "" || d.KargoStage == "" {
 		return nil, "", nil, false // not managed by Kargo, or not deployed here
 	}
 	c, err := s.Hub.ClientsFor(ctx, env)
@@ -515,6 +516,9 @@ func strandedReason(snap *catalog.Snapshot, service, env, freightMsg string) str
 	if d == nil {
 		return i18n.T(i18n.Default, "ci.strandedNoEnv", service, env)
 	}
+	if d.ReadOnly {
+		return i18n.T(i18n.Default, "ci.strandedReadOnly", service, env, d.Upstream)
+	}
 	if d.KargoStage == "" {
 		return i18n.T(i18n.Default, "ci.strandedNoStage", service, env)
 	}
@@ -624,6 +628,9 @@ func (s *Service) release(ctx context.Context, in pg.CIIntake) (*release.Release
 	}
 	if svc := snap.Find(in.Service); svc != nil && len(svc.Conflicts) > 0 {
 		return nil, fmt.Errorf("%s: %s", in.Service, strings.Join(svc.Conflicts, "; "))
+	}
+	if d.ReadOnly {
+		return nil, fmt.Errorf("%s → %s: %w", in.Service, in.Env, kargo.ErrNotConfigured)
 	}
 	gate, err := plan.GateFor(ctx, s.Hub, envs, d)
 	if err != nil {

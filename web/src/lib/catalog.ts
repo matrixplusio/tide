@@ -1,4 +1,4 @@
-import type { Dimension, Service } from './types'
+import type { Dimension, Service, UpstreamStatus } from './types'
 
 /**
  * Options for a dimension filter: configured values first, in their order
@@ -32,4 +32,16 @@ export function matchesSearch(name: string, query: string): boolean {
     .split(/\s+/)
     .filter(Boolean)
     .every((w) => n.includes(w))
+}
+
+/** Whether an upstream has a Kargo at all. Servers that predate the field
+ *  never had read-only upstreams, so its absence means yes. */
+export function hasKargo(u: Pick<UpstreamStatus, 'kargoConfigured'>): boolean {
+  return u.kargoConfigured !== false
+}
+
+/** A Kargo that is configured and not answering. A read-only upstream has
+ *  none to be down. */
+export function kargoDown(u: Pick<UpstreamStatus, 'kargoConfigured' | 'kargoOk'>): boolean {
+  return hasKargo(u) && !u.kargoOk
 }

@@ -3,6 +3,7 @@ import type { Deployment } from '../../lib/types'
 import { Link } from 'react-router-dom'
 import { useMe } from '../../app/session'
 import { can } from '../../lib/permissions'
+import { kargoDown } from '../../lib/catalog'
 import { ErrCode } from '../../lib/errcode'
 import { Banner, Chev, EmptyState, ErrorState, Group, GroupHeader, Loading, Note, Page, Pill, Row, StatusDot, Toolbar } from '../../components/ui'
 import { DeployDot, NoUpstreamsBanner, RefreshNow, ReleaseRow } from '../../components/domain'
@@ -45,7 +46,7 @@ export function OverviewPage() {
   const q = useOverview()
   const d = q.data
   const upstreams = d?.upstreams ?? []
-  const down = upstreams.filter((u) => !u.kargoOk || !u.argocdOk)
+  const down = upstreams.filter((u) => kargoDown(u) || !u.argocdOk)
   // An upstream that answers but classifies nothing is not "down", so it
   // never reaches the banner above — and this page then reports zero services
   // with no reason given. It is the landing page: it is where most people

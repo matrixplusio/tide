@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { StatusDot } from '../ui'
 import type { UpstreamStatus } from '../../lib/types'
+import { hasKargo, kargoDown } from '../../lib/catalog'
 
 /**
  * Upstream reachability, in as few lines as it can be said.
@@ -15,10 +16,11 @@ export function UpstreamHealth({ upstreams, detailPath }: { upstreams: UpstreamS
   const { t } = useTranslation()
   if (upstreams.length === 0) return null
   const down = upstreams.flatMap((u) => [
-    ...(u.kargoOk ? [] : [{ key: `${u.name}-kargo`, label: `Kargo · ${u.name}`, error: u.kargoError }]),
+    ...(kargoDown(u) ? [{ key: `${u.name}-kargo`, label: `Kargo · ${u.name}`, error: u.kargoError }] : []),
     ...(u.argocdOk ? [] : [{ key: `${u.name}-argocd`, label: `Argo CD · ${u.name}`, error: u.argocdError }]),
   ])
-  const rest = upstreams.length * 2 - down.length
+  // A read-only upstream has one system to answer, not two.
+  const rest = upstreams.reduce((n, u) => n + (hasKargo(u) ? 2 : 1), 0) - down.length
   // A credential nearing its date is not "down" — everything still answers —
   // but it is the only warning anyone will get before it stops. It goes in
   // the same place as the outage it is about to cause.

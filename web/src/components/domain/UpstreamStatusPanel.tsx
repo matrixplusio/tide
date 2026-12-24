@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { fmtTime } from '../../lib/format'
 import { Group, GroupHeader, Note, StatusDot } from '../ui'
 import type { UpstreamStatus } from '../../lib/types'
+import { hasKargo } from '../../lib/catalog'
 
 /**
  * What every configured upstream actually answers, right now.
@@ -44,7 +45,15 @@ export function UpstreamStatusPanel({ upstreams, error }: { upstreams: UpstreamS
               <span className="grow" />
               <span className="d nowrap">{t('upstreamStatus.checkedAt', { at: fmtTime(u.checkedAt, true) })}</span>
             </div>
-            <System name="Kargo" ok={u.kargoOk} version={u.kargoVersion} error={u.kargoError} />
+            {hasKargo(u) ? (
+              <System name="Kargo" ok={u.kargoOk} version={u.kargoVersion} error={u.kargoError} />
+            ) : (
+              <div className="urow">
+                <StatusDot state="off" label={t('upstreamForm.readOnly')} />
+                <span className="usys">Kargo</span>
+                <span className="d">{t('upstreamForm.readOnly')}</span>
+              </div>
+            )}
             <System name="Argo CD" ok={u.argocdOk} version={u.argocdVersion} error={u.argocdError} />
             {/* This is the page the sidebar warning links to, so it is where
                 the detail behind it has to be: which credential, what date,

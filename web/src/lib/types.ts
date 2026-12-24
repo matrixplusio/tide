@@ -190,6 +190,8 @@ export interface Deployment {
   /** The registry could not be asked about this image: a blank version and
    *  build time mean "no answer", not "nothing was labelled". */
   imageUnknown?: boolean
+  /** The upstream has no Kargo: listed and watched, but nothing can be released or operated on. */
+  readOnly?: boolean
   grafana?: string
 }
 
@@ -211,6 +213,9 @@ export interface UpstreamStatus {
   name: string
   /** Environments served by this upstream; null when none references it. */
   envs: Env[] | null
+  /** False for a read-only upstream (no Kargo); kargoOk is then false too and
+   *  is not a failure. Absent from servers that predate it: treat as true. */
+  kargoConfigured?: boolean
   kargoOk: boolean
   kargoError?: string
   kargoVersion?: string

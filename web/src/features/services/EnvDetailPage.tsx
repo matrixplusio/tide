@@ -84,6 +84,10 @@ export function EnvDetailPage() {
 
               {q.data.conflicts?.length ? (
                 <ConflictBanner conflicts={q.data.conflicts} />
+              ) : d.readOnly ? (
+                // Every change goes through a Kargo Stage; offering the forms
+                // would only collect input for a request the server refuses.
+                <Banner tone="info">{t('services.readOnlyUpstream', { upstream: d.upstream })}</Banner>
               ) : (
                 <>
                   {preset.from && (
@@ -141,7 +145,7 @@ export function EnvDetailPage() {
             <div>
               <GroupHeader>{t('services.deployState')}</GroupHeader>
               <RolloutView live={q.data.live} />
-              <BlueGreenPanel service={service} env={env} bg={q.data.blueGreen} error={q.data.blueGreenError} canAct={!!can?.create} />
+              <BlueGreenPanel service={service} env={env} bg={q.data.blueGreen} error={q.data.blueGreenError} canAct={!!can?.create && !d.readOnly} />
               <GroupHeader>Pod</GroupHeader>
               <PodsList live={q.data.live} base={can?.pods ? base : undefined} />
               {!can?.pods && <Note>{t('services.noPodPermission')}</Note>}

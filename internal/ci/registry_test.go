@@ -350,3 +350,22 @@ func TestIngestLockedSkipsAServiceBeingJudged(t *testing.T) {
 		t.Fatalf("audit source = %q, %v", detail.Source, err)
 	}
 }
+
+// A read-only upstream has no Kargo Stage to release through, so neither a
+// push nor discovery looks at the services on it.
+func TestReadOnlyServicesAreLeftAlone(t *testing.T) {
+	tok := &pg.CIToken{ID: "t"}
+	ro := deployed("cart", "dev", "harbor.internal.example.com/acme/cart")
+	ro.ReadOnly = true
+	snap := &catalog.Snapshot{Services: []catalog.Service{
+		{Name: "cart", Envs: map[string]*catalog.Deployment{"dev": ro}},
+		{Name: "billing", Envs: map[string]*catalog.Deployment{"dev": deployed("billing", "dev", "harbor.internal.example.com/acme/billing")}},
+	}}
+	if jobs := pushJobs(snap, tok, []string{"dev"}, []Push{{Image: "registry.example.com/acme/cart", Tag: "v2"}}); len(jobs) != 0 {
+		t.Errorf("push matched a read-only service: %+v", jobs)
+	}
+	jobs := discoverJobs(snap, "dev", tok)
+	if len(jobs) != 1 || jobs[0].d.Service != "billing" {
+		t.Errorf("discovery jobs = %+v, want billing only", jobs)
+	}
+}

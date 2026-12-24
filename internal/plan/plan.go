@@ -100,6 +100,9 @@ type Candidates struct {
 // considers available to the stage (i.e. already verified upstream); all=true
 // lists everything, with unavailable entries marked so they cannot be picked.
 func List(ctx context.Context, hub *catalog.Hub, d *catalog.Deployment, gate *Gate, all bool) (*Candidates, error) {
+	if d.ReadOnly {
+		return nil, kargo.ErrNotConfigured
+	}
 	c, err := hub.Named(ctx, d.Upstream)
 	if err != nil {
 		return nil, err

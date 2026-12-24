@@ -38,7 +38,7 @@ func NewGate(d *catalog.Deployment, sourceEnv string, src *catalog.Deployment) *
 	switch {
 	case src == nil:
 		g.Problem = i18n.T(i18n.Default, "pl.gateNotDeployed", d.Service, sourceEnv)
-	case src.KargoProject == "":
+	case src.KargoProject == "" || src.ReadOnly:
 		g.Problem = i18n.T(i18n.Default, "pl.gateNotManaged", sourceEnv)
 	case src.Upstream == d.Upstream && src.KargoProject == d.KargoProject:
 		return nil

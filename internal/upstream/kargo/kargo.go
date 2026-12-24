@@ -8,6 +8,7 @@ package kargo
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -30,7 +31,19 @@ func New(baseURL, token string, insecure bool) *Client {
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: upstream.NewHTTPClient(insecure)}
 }
 
+// ErrNotConfigured is what every call returns on a client with no address:
+// the upstream is read-only. Callers check Configured first and say so in
+// words; this is the floor under a caller that forgot, so a missed check is an
+// error, not a request to a relative URL or a panic.
+var ErrNotConfigured = errors.New("kargo: not configured for this upstream")
+
+// Configured reports whether the client has a Kargo to talk to.
+func (c *Client) Configured() bool { return c != nil && c.BaseURL != "" }
+
 func (c *Client) call(ctx context.Context, method string, in, out any) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
 	h := http.Header{"Connect-Protocol-Version": {"1"}}
 	if c.Token != "" {
 		h.Set("Authorization", "Bearer "+c.Token)
@@ -285,6 +298,9 @@ func (c *Client) Reachable(ctx context.Context, project string) error {
 }
 
 func (c *Client) rest(ctx context.Context, method, path string, in, out any) error {
+	if !c.Configured() {
+		return ErrNotConfigured
+	}
 	h := http.Header{}
 	if c.Token != "" {
 		h.Set("Authorization", "Bearer "+c.Token)

@@ -179,6 +179,14 @@ func (a *API) createRelease(c *gin.Context) {
 			respond.Fail(c, errcode.NewKey(errcode.ServiceConflict, "r.itemConflict", i+1, strings.Join(svc.Conflicts, "; ")))
 			return
 		}
+		// Every kind of release ends in a Kargo Stage, so an upstream without
+		// Kargo refuses them all here, before anything is planned.
+		if svc := snap.Find(it.Service); svc != nil {
+			if d := svc.Envs[req.Env]; d != nil && d.ReadOnly {
+				respond.Fail(c, errcode.NewKey(errcode.NotManagedByKargo, "r.itemReadOnly", i+1, d.Upstream))
+				return
+			}
+		}
 	}
 	if err := a.checkBatch(ctx, snap, &req); err != nil {
 		respond.Fail(c, err)

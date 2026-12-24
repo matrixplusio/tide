@@ -75,3 +75,15 @@ describe('UpstreamHealth', () => {
     expect(container.innerHTML).toBe('')
   })
 })
+
+// A read-only upstream has no Kargo, which is a choice, not an outage.
+describe('UpstreamHealth with a read-only upstream', () => {
+  it('does not report the missing Kargo as down, and counts one system for it', () => {
+    const ro = { ...up('acme', false, true), kargoConfigured: false, kargoError: '' }
+    render(<UpstreamHealth upstreams={[ro, up('gcp', true, false)]} />)
+    expect(screen.queryByText('Kargo · acme')).toBeNull()
+    expect(screen.getByText('Argo CD · gcp')).toBeTruthy()
+    // acme's Argo CD and gcp's Kargo: two, not three.
+    expect(screen.getByText('其余 2 项正常')).toBeTruthy()
+  })
+})

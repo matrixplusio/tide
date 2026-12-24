@@ -280,8 +280,9 @@ export type AppsRepoValues = z.infer<typeof appsRepoSchema>
 
 export const upstreamItemSchema = z.object({
   name: z.string(),
-  kargoUrl: baseUrl(),
-  kargoToken: secret('Kargo token', true),
+  // Optional together: an upstream without Kargo is read-only.
+  kargoUrl: optionalUrl({ base: true }),
+  kargoToken: secret('Kargo token', false),
   argocdUrl: baseUrl(),
   argocdToken: secret('Argo CD token', true),
   registryUrl: optionalUrl(),
@@ -305,6 +306,10 @@ export const upstreamsSchema = z.object({ items: z.array(upstreamItemSchema) }).
     else if (names.has(name)) addIssue(ctx, ['items', i, 'name'], i18n.t('av.upstreamNameTaken', { name, index: (names.get(name) ?? 0) + 1 }))
     else names.set(name, i)
     if (it.registryToken !== '' && it.registryToken !== MASK && it.registryUser.trim() === '') addIssue(ctx, ['items', i, 'registryUser'], i18n.t('av.registryUserNeeded'))
+    // A masked token with the address cleared is the stored one coming back;
+    // the server drops it. A token typed with no address is a mistake.
+    if (it.kargoUrl.trim() !== '' && it.kargoToken.trim() === '') addIssue(ctx, ['items', i, 'kargoToken'], msg.required('Kargo token'))
+    if (it.kargoUrl.trim() === '' && it.kargoToken.trim() !== '' && it.kargoToken !== MASK) addIssue(ctx, ['items', i, 'kargoUrl'], i18n.t('av.kargoUrlNeeded'))
   })
 })
 export type UpstreamsValues = z.infer<typeof upstreamsSchema>

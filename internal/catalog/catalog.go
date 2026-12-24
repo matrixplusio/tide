@@ -110,6 +110,9 @@ type Deployment struct {
 	// a placeholder left in git actually is.
 	ImageUnknown bool   `json:"imageUnknown,omitempty"`
 	Grafana      string `json:"grafana,omitempty"`
+	// ReadOnly says the upstream has no Kargo: the deployment is listed and
+	// watched through Argo CD, but nothing can be released or operated on.
+	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
 type Service struct {
@@ -135,15 +138,18 @@ type Service struct {
 }
 
 type UpstreamStatus struct {
-	Name          string       `json:"name"`
-	Envs          []string     `json:"envs"`
-	KargoOK       bool         `json:"kargoOk"`
-	KargoError    string       `json:"kargoError,omitempty"`
-	KargoVersion  string       `json:"kargoVersion,omitempty"`
-	ArgoCDOK      bool         `json:"argocdOk"`
-	ArgoCDError   string       `json:"argocdError,omitempty"`
-	ArgoCDVersion string       `json:"argocdVersion,omitempty"`
-	Catalog       CatalogStats `json:"catalog"`
+	Name string   `json:"name"`
+	Envs []string `json:"envs"`
+	// KargoConfigured is false for a read-only upstream, one saved with
+	// Argo CD alone. KargoOK is then false too, and is not a failure.
+	KargoConfigured bool         `json:"kargoConfigured"`
+	KargoOK         bool         `json:"kargoOk"`
+	KargoError      string       `json:"kargoError,omitempty"`
+	KargoVersion    string       `json:"kargoVersion,omitempty"`
+	ArgoCDOK        bool         `json:"argocdOk"`
+	ArgoCDError     string       `json:"argocdError,omitempty"`
+	ArgoCDVersion   string       `json:"argocdVersion,omitempty"`
+	Catalog         CatalogStats `json:"catalog"`
 	// Expiring credentials, soonest first. Empty is the normal case: either
 	// nothing is near its date, or nobody recorded one.
 	Expiring []settings.CredentialExpiry `json:"expiring,omitempty"`
@@ -778,7 +784,7 @@ func kargoReachable(ctx context.Context, c *Clients, projects map[string]bool, v
 // in the status instead of failing the whole snapshot.
 func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalog) (UpstreamStatus, []rawDeployment) {
 	now := time.Now()
-	st := UpstreamStatus{Name: c.Name, Envs: c.Envs, CheckedAt: now}
+	st := UpstreamStatus{Name: c.Name, Envs: c.Envs, KargoConfigured: c.Kargo.Configured(), CheckedAt: now}
 	// A credential that is about to expire breaks this upstream on a date
 	// nobody is watching for. Saying so while it still works is the whole
 	// point; once it has expired the only symptom is an upstream that stopped
@@ -805,6 +811,9 @@ func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalo
 			st.ArgoCDVersion = v
 		}
 	}, func() {
+		if !st.KargoConfigured {
+			return
+		}
 		v, err := c.Kargo.GetVersionInfo(ctx)
 		if err != nil {
 			st.KargoError = err.Error()
@@ -828,7 +837,7 @@ func (h *Hub) buildUpstream(ctx context.Context, c *Clients, cat settings.Catalo
 			zap.String("env_label", cat.EnvLabel), zap.Strings("envs", c.Envs))
 	}
 	tStages := time.Now()
-	if !st.KargoOK {
+	if !st.KargoOK && st.KargoConfigured {
 		st.KargoOK, st.KargoError = kargoReachable(ctx, c, projects, st.KargoError)
 	}
 	if st.KargoOK {
@@ -914,6 +923,7 @@ func classify(apps []argocd.Application, c *Clients, cat settings.Catalog) ([]ra
 func fromApp(a argocd.Application, c *Clients, cat settings.Catalog) (rawDeployment, bool) {
 	var d rawDeployment
 	d.Upstream, d.App = c.Name, a.Metadata.Name
+	d.ReadOnly = !c.Kargo.Configured()
 	d.Namespace = a.Spec.Destination.Namespace
 	d.Sync, d.Health, d.HealthMessage = a.Status.Sync.Status, a.Status.Health.Status, a.Status.Health.Message
 	if op := a.Status.OperationState; op != nil {

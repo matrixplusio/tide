@@ -258,7 +258,8 @@ func (a *API) getEnv(c *gin.Context) {
 		}
 	}
 	promos := []PromotionView{}
-	if d.KargoProject != "" {
+	// Read-only: there is no Kargo to ask, and no history is not an error.
+	if d.KargoProject != "" && !d.ReadOnly {
 		cl, err := a.Hub.Named(ctx, d.Upstream)
 		if err == nil {
 			var list []kargo.Promotion

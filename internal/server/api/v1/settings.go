@@ -620,8 +620,16 @@ func validateUpstreams(u *settings.Upstreams, envs settings.Environments, add fu
 			add(validate.FieldKey(f("name"), "s.upstreamNameDup", it.Name))
 		}
 		names[it.Name] = true
-		add(validate.HTTPURL(f("kargoUrl"), it.KargoURL, true, validate.BaseURL))
-		add(validate.Required(f("kargoToken"), it.KargoToken, "label.kargoToken"))
+		// Kargo is optional: without it the upstream is read-only. Address and
+		// token go together, and a token typed with no address is a mistake,
+		// not a request for read-only. A masked token is the stored one coming
+		// back and is dropped on save once the address is gone.
+		if it.KargoURL != "" {
+			add(validate.HTTPURL(f("kargoUrl"), it.KargoURL, true, validate.BaseURL))
+			add(validate.Required(f("kargoToken"), it.KargoToken, "label.kargoToken"))
+		} else if it.KargoToken != "" && it.KargoToken != settings.Masked {
+			add(validate.FieldKey(f("kargoUrl"), "s.kargoUrlNeeded"))
+		}
 		add(validate.HTTPURL(f("argocdUrl"), it.ArgoCDURL, true, validate.BaseURL))
 		add(validate.Required(f("argocdToken"), it.ArgoCDToken, "label.argocdToken"))
 		add(validate.HTTPURL(f("registryUrl"), it.RegistryURL, false, validate.AnyURL))
@@ -983,16 +991,19 @@ func testUpstream(ctx context.Context, u settings.Upstream) CheckResult {
 		}
 		res.Checks = append(res.Checks, Check{Name: name, OK: true, Detail: ok})
 	}
-	v, verr := cl.Kargo.GetVersionInfo(ctx)
-	projects, perr := cl.Kargo.ListProjects(ctx)
-	// Kargo v1.12.7 answers GetVersionInfo with 405. The version is only for
-	// show; Kargo answering the REST routes is what reaching it means.
-	if verr != nil && perr == nil {
-		add("kargo", nil, i18n.T(loc, "s.checkVersionUnknown"))
-	} else {
-		add("kargo", verr, i18n.T(loc, "s.checkVersion", v))
+	// A read-only upstream has no Kargo to check; it is not a failure.
+	if u.HasKargo() {
+		v, verr := cl.Kargo.GetVersionInfo(ctx)
+		projects, perr := cl.Kargo.ListProjects(ctx)
+		// Kargo v1.12.7 answers GetVersionInfo with 405. The version is only for
+		// show; Kargo answering the REST routes is what reaching it means.
+		if verr != nil && perr == nil {
+			add("kargo", nil, i18n.T(loc, "s.checkVersionUnknown"))
+		} else {
+			add("kargo", verr, i18n.T(loc, "s.checkVersion", v))
+		}
+		add("kargo token", perr, i18n.T(loc, "s.checkProjects", len(projects)))
 	}
-	add("kargo token", perr, i18n.T(loc, "s.checkProjects", len(projects)))
 	info, err := cl.ArgoCD.UserInfo(ctx)
 	if err == nil && info["loggedIn"] != true {
 		err = errors.New(i18n.T(loc, "s.checkArgoRejected"))
