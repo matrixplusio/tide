@@ -204,6 +204,9 @@ export function resolvePasteScope(
     if (!s) problems.push({ line: e.line, text: e.service, msg: i18n.t('releases.noSuchService', { service: e.service }) })
     else if (!s.envs[env]) problems.push({ line: e.line, text: e.service, msg: i18n.t('releases.notInEnv', { service: e.service, env }) })
     else if (!s.project) problems.push({ line: e.line, text: e.service, msg: i18n.t('releases.noProject', { service: e.service }) })
+    // Nothing on a read-only upstream can be released; said here, before its
+    // versions are asked for from a Kargo that is not there.
+    else if (s.envs[env]?.readOnly) problems.push({ line: e.line, text: e.service, msg: i18n.t('releases.readOnlyService', { service: e.service, upstream: s.envs[env]?.upstream ?? '' }) })
     else {
       found.push(s)
       resolved.push({ ...e, service: s.name })
@@ -327,7 +330,7 @@ export function reuseLastBatch(
   const missing: string[] = []
   for (const x of last.services) {
     const s = services.find((y) => y.name === x.service)
-    if (s && s.envs[env] && (s.project ?? '') === last.project && allowed(s)) picked[s.name] = { freight: '', sequence: x.sequence }
+    if (s && s.envs[env] && !s.envs[env]?.readOnly && (s.project ?? '') === last.project && allowed(s)) picked[s.name] = { freight: '', sequence: x.sequence }
     else missing.push(x.service)
   }
   return { picked, missing }

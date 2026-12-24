@@ -541,7 +541,7 @@ var enCI = map[Key]string{
 	"ci.envUnknown":                 "No such environment",
 	"kargogen.nothingToGenerate":    "Nothing to generate: no service in this scope can have a pipeline",
 	"kargogen.repoNotConfigured":    "No pipeline repository is configured yet; set one under Manage → Generate Kargo pipeline",
-	"kargogen.readOnly":             "Upstream %s has no Kargo configured (read-only); no pipeline is generated or pushed for it",
+	"kargogen.readOnly":             "Upstream %s has no Kargo configured (read-only); no pipeline is pushed for it",
 	"kargogen.upstreamDown":         "Not pushing: %s did not answer, so the catalog is incomplete and pushing it would delete pipelines that are fine",
 	"kargogen.commitAll":            "all domains",
 	"kargogen.commitMessage":        "chore(kargo): update pipeline for %[1]s (%[2]d warehouses, %[3]d stages)",

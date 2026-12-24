@@ -304,7 +304,9 @@ func (x Image) Rollout(ctx context.Context, it *release.Item, action RolloutActi
 	if err != nil {
 		return err
 	}
-	c, err := x.Hub.Named(ctx, p.Upstream)
+	// Writable, as in ActOnItem: the timeout's automatic abort comes this way
+	// too, and a read-only upstream takes no writes.
+	c, err := x.Hub.Writable(ctx, p.Upstream)
 	if err != nil {
 		return err
 	}

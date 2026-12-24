@@ -839,6 +839,7 @@ const en: Messages = {
     ambiguousService: '{{service}} exists in several projects ({{list}}); pick the project first or use the full name',
     notInEnv: '{{service}} is not deployed to {{env}}',
     noProject: '{{service}} has no project, so it cannot go in a batch',
+    readOnlyService: '{{service}} is on upstream {{upstream}}, which has no Kargo (read-only), so it cannot be changed',
     manyProjects: 'The pasted services span several projects ({{list}}); a batch covers one project',
     manyTypes: 'The pasted services span several {{what}} ({{list}}); a batch covers one',
     kindWord: 'kinds',

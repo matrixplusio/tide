@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MeContext } from '../../app/session'
@@ -63,5 +63,39 @@ describe('BatchPage on a read-only upstream', () => {
     // Sync mode really is on: the OutOfSync service that can be changed is preselected.
     expect(billing.checked).toBe(true)
     expect(screen.getByText(/上游未配置 Kargo（只读）/)).toBeTruthy()
+  })
+
+  // An image batch reused from last time: the read-only service is named as
+  // missing and its versions are never asked for from the Kargo it lacks.
+  it('leaves it out when the last image batch is reused', async () => {
+    localStorage.setItem('tide.batch.scope', JSON.stringify({ env: 'dev', kind: 'image' }))
+    localStorage.setItem('tide.batch.last', JSON.stringify({ dev: { at: '2026-12-23T00:00:00Z', kind: 'image', project: 'acme', type: '', services: [{ service: 'cart', sequence: '1' }, { service: 'billing', sequence: '1' }] } }))
+    const services = ['cart', 'billing'].map((name) => ({ name, project: 'acme', short: name, domain: 'shop', dimensions: {}, envs: { dev: dep(name, name === 'cart') } }))
+    const data = { services, envOrder: ['dev'], upstreams: [], at: '2026-12-24T00:00:00Z', inFlight: {} }
+    const fetch = vi.fn(async (url: string) => {
+      if (url.startsWith('/api/v1/services?') || url === '/api/v1/services') return new Response(JSON.stringify({ code: 0, msg: 'ok', data }), { status: 200 })
+      return new Response(JSON.stringify({ code: 1004, msg: 'nf', data: null }), { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/releases/batch']}>
+            <MeContext.Provider value={me}>
+              <BatchPage />
+            </MeContext.Provider>
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /复用上次/ }))
+    const billing = (await screen.findByRole('checkbox', { name: /billing/ })) as HTMLInputElement
+    expect(billing.checked).toBe(true)
+    expect(screen.queryByRole('checkbox', { name: /cart/ })).toBeNull()
+    expect(screen.getByText(/cart/)).toBeTruthy()
+    const urls = fetch.mock.calls.map(([u]) => String(u))
+    expect(urls.some((u) => u.includes('/services/billing/') && u.includes('/candidates'))).toBe(true)
+    expect(urls.filter((u) => u.includes('/services/cart/'))).toEqual([])
   })
 })

@@ -156,6 +156,11 @@ gateway-backend,v2.0.0
     expect(resolvePasteScope([e('dice', 1), e('api', 2)], withOther, 'qa', role, 'acme').entries.map((x) => x.service)).toEqual(['umbrella-dice', 'umbrella-api'])
     // Not deployed to the environment: not a match at all.
     expect(resolvePasteScope([e('only-prod', 1)], all, 'qa', role).problems.map((p) => p.msg)).toEqual(['没有服务 only-prod'])
+    const ro = { ...svc('cart', 'acme', 'backend'), envs: { qa: { env: 'qa', upstream: 'acme', readOnly: true } as never } }
+    const paste = resolvePasteScope([e('cart', 1)], [ro], 'qa', role)
+    expect(paste.problems.map((p) => p.msg)).toHaveLength(1)
+    expect(paste.problems[0]?.msg).toContain('acme')
+    expect(paste.entries).toEqual([])
   })
   it('matches a pasted ref to freight by tag, version or freight prefix', () => {
     const items = [
@@ -213,6 +218,9 @@ describe('batch memory', () => {
     const { picked, missing } = reuseLastBatch(last, all, 'qa', (s) => s.name !== 'c')
     expect(picked).toEqual({ a: { freight: '', sequence: '1' }, b: { freight: '', sequence: '2' } })
     expect(missing).toEqual(['gone', 'gateway', 'c'])
+    // A service whose upstream lost its Kargo cannot be released: named, not picked.
+    const ro = { ...svc('b', 'acme', 'backend'), envs: { qa: { env: 'qa', upstream: 'acme', readOnly: true } as never } }
+    expect(reuseLastBatch(last, [all[0]!, ro], 'qa', () => true)).toEqual({ picked: { a: { freight: '', sequence: '1' } }, missing: ['b', 'gone', 'gateway', 'c'] })
     localStorage.setItem('tide.batch.last', JSON.stringify({ qa: { ...last, services: [{ service: 'a', sequence: 'x' }] } }))
     expect(loadLastBatch('qa')).toBeUndefined()
   })

@@ -145,7 +145,9 @@ export function BatchPage() {
   const scopeKey = `${env}|${effectiveKind}|${effectiveProject}|${effectiveType}|${list.map((s) => s.name).join(',')}`
   useEffect(() => {
     // A config sync starts with every service that has unsynced git changes picked.
-    const pick = (s: (typeof list)[number]) => !!imported?.[s.name] || (effectiveKind === 'sync' && s.envs[env]?.sync === 'OutOfSync' && !s.conflicts?.length && !s.envs[env]?.readOnly)
+    // Never a row that cannot be changed: it would sit checked behind a
+    // disabled box, and take the whole batch down with it on submit.
+    const pick = (s: (typeof list)[number]) => !s.envs[env]?.readOnly && (!!imported?.[s.name] || (effectiveKind === 'sync' && s.envs[env]?.sync === 'OutOfSync' && !s.conflicts?.length))
     setValue('rows', list.map((s): BatchRow => ({ service: s.name, selected: pick(s), freight: imported?.[s.name]?.freight ?? '', sequence: imported?.[s.name]?.sequence ?? '1' })))
     setFormError(null)
     // list is derived from scopeKey's parts

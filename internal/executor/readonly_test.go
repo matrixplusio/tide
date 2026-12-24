@@ -53,6 +53,20 @@ func TestOperationsRefuseAnUpstreamThatLostItsKargo(t *testing.T) {
 			t.Errorf("%s execute: %v, want ErrNotConfigured", x.Kind(), err)
 		}
 	}
+	// Decisions on a waiting canary or blue-green write to Argo CD as well,
+	// the timeout's automatic abort included.
+	for _, kind := range []string{release.KindSync, release.KindImage} {
+		it := release.Item{Kind: kind, Payload: payload}
+		for _, a := range []RolloutAction{ActionFull, ActionAbort} {
+			if err := ActOnItem(ctx, hub, &release.Release{}, it, a); !errors.Is(err, kargo.ErrNotConfigured) {
+				t.Errorf("%s %s on rollout: %v, want ErrNotConfigured", kind, a, err)
+			}
+		}
+	}
+	img := &release.Item{Kind: release.KindImage, Payload: payload}
+	if err := (Image{Hub: hub}).Rollout(ctx, img, ActionAbort); !errors.Is(err, kargo.ErrNotConfigured) {
+		t.Errorf("image rollout abort: %v, want ErrNotConfigured", err)
+	}
 	if n := argoCalls.Load(); n != 0 {
 		t.Errorf("Argo CD was called %d times for an upstream that refuses changes", n)
 	}

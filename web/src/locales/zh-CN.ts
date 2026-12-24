@@ -841,6 +841,7 @@ const zhCN = {
     ambiguousService: '{{service}} 在多个项目里都有（{{list}}），请先选项目或写全名',
     notInEnv: '{{service}} 没有部署到 {{env}}',
     noProject: '{{service}} 没有归属项目，不能批量发布',
+    readOnlyService: '{{service}} 所在上游 {{upstream}} 未配置 Kargo（只读），不能变更',
     manyProjects: '粘贴的服务分属多个项目（{{list}}），一次只能发布一个项目',
     manyTypes: '粘贴的服务包含多种{{what}}（{{list}}），一次只能发布一种',
     kindWord: '类型',
