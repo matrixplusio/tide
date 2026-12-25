@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -131,5 +132,28 @@ func TestProjectSplitsIntoOwnerAndName(t *testing.T) {
 func TestPushRefusesAnEmptyCommit(t *testing.T) {
 	if _, err := NewWriter("https://gitea", "o/r", "t", false).Push(context.Background(), "b", "m", nil, nil); err == nil {
 		t.Fatal("an empty commit was accepted")
+	}
+}
+
+// Until the commit is asked for a push only reads, and its error says which
+// side of that it stopped on.
+func TestAPushSaysWhetherItsCommitWasAskedFor(t *testing.T) {
+	for refused, want := range map[string]bool{"/contents": true, "/git/trees/": false} {
+		var body map[string]any
+		ok := fake(t, true, nil, &body)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, refused) {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			ok.Config.Handler.ServeHTTP(w, r)
+		}))
+		_, err := NewWriter(srv.URL, "tide/k8s-apps", "tok", false).Push(context.Background(), "kargo", "m", []repo.File{{Path: "a.yaml", Content: "a"}}, nil)
+		srv.Close()
+		ok.Close()
+		var asked *repo.CommitError
+		if err == nil || errors.As(err, &asked) != want {
+			t.Errorf("%s refused: %v, asked for %v", refused, err, want)
+		}
 	}
 }

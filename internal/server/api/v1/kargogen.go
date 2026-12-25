@@ -34,7 +34,7 @@ func (a *API) generateKargo(c *gin.Context) {
 		respond.Fail(c, err)
 		return
 	}
-	res, snap, cfg, err := a.kargoPlan(c, upstream, domain, project)
+	res, snap, cfg, err := a.kargoPlan(c.Request.Context(), upstream, domain, project)
 	if err != nil {
 		respond.Fail(c, err)
 		return
@@ -63,7 +63,7 @@ func (a *API) downloadKargo(c *gin.Context) {
 		respond.Fail(c, err)
 		return
 	}
-	res, _, cfg, err := a.kargoPlan(c, upstream, domain, project)
+	res, _, cfg, err := a.kargoPlan(c.Request.Context(), upstream, domain, project)
 	if err != nil {
 		respond.Fail(c, err)
 		return
@@ -107,8 +107,7 @@ type planTarget struct {
 // kargoPlan runs the generator over the current catalog, for one upstream:
 // each site's Kargo reads its own pipelines. An empty upstream is the first
 // one, which is what every caller meant before there was a second.
-func (a *API) kargoPlan(c *gin.Context, upstream, domain, project string) (kargogen.Result, *catalog.Snapshot, planTarget, error) {
-	ctx := c.Request.Context()
+func (a *API) kargoPlan(ctx context.Context, upstream, domain, project string) (kargogen.Result, *catalog.Snapshot, planTarget, error) {
 	// Fresh: the generated pipeline describes what is deployed right now, and
 	// a stale snapshot would silently leave out a service somebody added
 	// minutes ago. This is not a page anyone opens repeatedly.
@@ -211,12 +210,18 @@ func (a *API) pushKargo(c *gin.Context) {
 		respond.Fail(c, err)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), bulkLimit)
+	defer cancel()
 
 	domain, project := strings.TrimSpace(req.Domain), strings.TrimSpace(req.Project)
-	res, snap, target, err := a.kargoPlan(c, strings.TrimSpace(req.Upstream), domain, project)
+	res, snap, target, err := a.kargoPlan(ctx, strings.TrimSpace(req.Upstream), domain, project)
+	if err == nil {
+		// A plan cut short by the deadline is not the whole of one: reading
+		// the manifests leaves out what it could not read.
+		err = ctx.Err()
+	}
 	if err != nil {
-		respond.Fail(c, err)
+		respond.Fail(c, pushErr(err))
 		return
 	}
 	// A read-only upstream has no Kargo to apply a pipeline to, and pruning
@@ -269,19 +274,24 @@ func (a *API) pushKargo(c *gin.Context) {
 	// pipeline was generated from.
 	w, err := a.Hub.Writable(ctx, target.upstream)
 	if err != nil {
-		respond.Fail(c, err)
+		respond.Fail(c, pushErr(err))
 		return
 	}
 	commit, err := w.Pipelines(cfg).Push(ctx, cfg.Branch, message, out, pruneScope(prefix, domain, project, res))
+	detail := map[string]any{
+		"upstream": target.upstream, "pathPrefix": prefix, "provider": cfg.Host(), "project": cfg.Project, "branch": cfg.Branch,
+		"files": len(out), "stages": res.Stages, "warehouses": res.Warehouses,
+	}
 	if err != nil {
-		respond.Fail(c, err)
+		if pushUnsure(err) {
+			detail["incomplete"], detail["unknown"] = true, "commit"
+			a.auditDone(ctx, currentUser(c).Actor(), "kargo.push", req.Domain, "", detail)
+		}
+		respond.Fail(c, pushErr(err))
 		return
 	}
-
-	_ = a.PG.Audit.Write(ctx, currentUser(c).Actor(), "kargo.push", req.Domain, "", map[string]any{
-		"upstream": target.upstream, "pathPrefix": prefix, "provider": cfg.Host(), "project": cfg.Project, "branch": cfg.Branch, "commit": commit.ID,
-		"files": len(out), "stages": res.Stages, "warehouses": res.Warehouses,
-	})
+	detail["commit"] = commit.ID
+	a.auditDone(ctx, currentUser(c).Actor(), "kargo.push", req.Domain, "", detail)
 	respond.OK(c, gin.H{"commit": commit, "branch": cfg.Branch, "files": len(out), "result": res, "upstream": target.upstream})
 }
 

@@ -49,6 +49,8 @@ type Fake struct {
 	requests  []string
 	writes    []string
 	refreshes int
+	stall     func(line string) time.Duration
+	twin      bool
 }
 
 func New(t *testing.T) *Fake {
@@ -59,7 +61,7 @@ func New(t *testing.T) *Fake {
 		t.Cleanup(srv.Close)
 		return srv.URL
 	}
-	f.ArgoURL = serve("argocd", argo)
+	f.ArgoURL = serve("argocd", f.argo)
 	f.KargoURL = serve("kargo", kargo)
 	f.GitURL = serve("git", git)
 	empty := func(w http.ResponseWriter, _ *http.Request) { reply(w, obj{"items": []any{}}) }
@@ -81,6 +83,22 @@ func (f *Fake) Requests() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.requests...)
+}
+
+// Stall makes every request wait before it is answered for as long as by
+// says, given it the way Seen and Requests list it; it counts as received all
+// the same. Nil answers at once again.
+func (f *Fake) Stall(by func(line string) time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stall = by
+}
+
+// Twin gives cart-dev a second Rollout, cart-2, stopped like the first.
+func (f *Fake) Twin(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.twin = on
 }
 
 func (f *Fake) Reset() {
@@ -126,7 +144,12 @@ func (f *Fake) record(name string, next http.HandlerFunc) http.HandlerFunc {
 		if r.URL.Query().Has("refresh") {
 			f.refreshes++
 		}
+		var wait time.Duration
+		if f.stall != nil {
+			wait = f.stall(line)
+		}
 		f.mu.Unlock()
+		time.Sleep(wait)
 		next(w, r)
 	}
 }
@@ -135,9 +158,18 @@ func reply(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
 
 type obj = map[string]any
 
-func argo(w http.ResponseWriter, r *http.Request) {
+func (f *Fake) argo(w http.ResponseWriter, r *http.Request) {
 	const apps = "/api/v1/applications"
 	hourAgo := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	resources := []obj{
+		{"group": "apps", "version": "v1", "kind": "Deployment", "namespace": "acme-dev", "name": "cart"},
+		{"group": "argoproj.io", "version": "v1alpha1", "kind": "Rollout", "namespace": "acme-dev", "name": "cart"},
+	}
+	f.mu.Lock()
+	if f.twin {
+		resources = append(resources, obj{"group": "argoproj.io", "version": "v1alpha1", "kind": "Rollout", "namespace": "acme-dev", "name": "cart-2"})
+	}
+	f.mu.Unlock()
 	app := func(name string) obj {
 		return obj{
 			"metadata": obj{"name": name, "annotations": obj{"kargo.akuity.io/authorized-stage": "acme:dev"}},
@@ -148,10 +180,7 @@ func argo(w http.ResponseWriter, r *http.Request) {
 				"summary":        obj{"images": []string{Image + ":v1"}},
 				"reconciledAt":   time.Now().UTC(),
 				"operationState": obj{"phase": "Succeeded", "startedAt": hourAgo},
-				"resources": []obj{
-					{"group": "apps", "version": "v1", "kind": "Deployment", "namespace": "acme-dev", "name": "cart"},
-					{"group": "argoproj.io", "version": "v1alpha1", "kind": "Rollout", "namespace": "acme-dev", "name": "cart"},
-				}},
+				"resources":      resources},
 		}
 	}
 	switch path := r.URL.Path; {

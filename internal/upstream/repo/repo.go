@@ -24,6 +24,13 @@ var ErrNotFound = errors.New("file not found")
 // ErrReadOnly is a change sent through a client opened for reading.
 var ErrReadOnly = errors.New("this repository client only reads")
 
+// CommitError is a Push that failed with its commit already asked for: until
+// then a push only reads.
+type CommitError struct{ Err error }
+
+func (e *CommitError) Error() string { return e.Err.Error() }
+func (e *CommitError) Unwrap() error { return e.Err }
+
 type File struct {
 	Path    string
 	Content string

@@ -1294,7 +1294,8 @@ func (a *API) rolloutRelease(c *gin.Context) {
 		respond.Fail(c, err)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), decideLimit)
+	defer cancel()
 	u := currentUser(c)
 	rel, err := a.PG.Releases.Get(ctx, id)
 	if err != nil {
@@ -1332,19 +1333,20 @@ func (a *API) rolloutRelease(c *gin.Context) {
 		respond.Fail(c, errcode.NewKey(errcode.Conflict, "r.rolloutNotWaiting"))
 		return
 	}
-	if err := executor.ActOnItem(ctx, a.Hub, rel, *item, action); err != nil {
-		if errors.Is(err, executor.ErrNotWaiting) {
-			respond.Fail(c, errcode.NewKey(errcode.Conflict, "r.rolloutNotWaiting"))
-			return
-		}
-		respond.Fail(c, err)
-		return
-	}
+	err = executor.ActOnItem(ctx, a.Hub, rel, *item, action)
 	detail := map[string]any{"item": item.ID, "action": req.Action, "env": rel.Env}
 	if tg, err := rel.Target(*item); err == nil {
 		detail["service"] = tg.Service
 	}
-	_ = a.PG.Audit.Write(ctx, u.Actor(), "release.rollout", rel.ID, rel.JiraTicket, detail)
+	a.auditDecision(ctx, u.Actor(), rel, detail, err)
+	if errors.Is(err, executor.ErrNotWaiting) {
+		respond.Fail(c, errcode.NewKey(errcode.Conflict, "r.rolloutNotWaiting"))
+		return
+	}
+	if err != nil {
+		respond.Fail(c, decisionErr(err))
+		return
+	}
 	a.respondRelease(c, rel)
 }
 
@@ -1381,7 +1383,8 @@ func (a *API) rolloutReleaseAll(c *gin.Context) {
 		respond.Fail(c, err)
 		return
 	}
-	ctx := c.Request.Context()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), bulkLimit)
+	defer cancel()
 	u := currentUser(c)
 	rel, err := a.PG.Releases.Get(ctx, id)
 	if err != nil {
@@ -1407,6 +1410,9 @@ func (a *API) rolloutReleaseAll(c *gin.Context) {
 	}
 	results := []RolloutResult{}
 	acted := 0
+	// late: time ran out on an item before anything was sent for it. told: an
+	// item has something else to say than that, or that it was not waiting.
+	late, told := false, false
 	for _, it := range rel.Items {
 		if !wanted[it.ID] {
 			continue
@@ -1419,21 +1425,35 @@ func (a *API) rolloutReleaseAll(c *gin.Context) {
 		switch {
 		case it.Status != release.ItemExecuting || it.PausedSince == nil:
 			res.Error = i18n.T(i18n.From(ctx), "r.rolloutNotWaiting")
+		case ctx.Err() != nil:
+			late = true
+			res.Error = i18n.T(i18n.From(ctx), "r.rolloutNotReached")
 		default:
-			if err := executor.ActOnItem(ctx, a.Hub, rel, it, action); err != nil {
-				if errors.Is(err, executor.ErrNotWaiting) {
-					res.Error = i18n.T(i18n.From(ctx), "r.rolloutNotWaiting")
-				} else {
-					res.Error = respond.Text(ctx, err)
-				}
-			} else {
+			err := executor.ActOnItem(ctx, a.Hub, rel, it, action)
+			a.auditDecision(ctx, u.Actor(), rel,
+				map[string]any{"item": it.ID, "action": req.Action, "env": rel.Env, "service": res.Service, "batch": true}, err)
+			var part *executor.ActError
+			switch {
+			case err == nil:
 				res.OK = true
 				acted++
-				_ = a.PG.Audit.Write(ctx, u.Actor(), "release.rollout", rel.ID, rel.JiraTicket,
-					map[string]any{"item": it.ID, "action": req.Action, "env": rel.Env, "service": res.Service, "batch": true})
+				told = true
+			case errors.Is(err, executor.ErrNotWaiting):
+				res.Error = i18n.T(i18n.From(ctx), "r.rolloutNotWaiting")
+			default:
+				if errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &part) {
+					late = true
+				} else {
+					told = true
+				}
+				res.Error = respond.Text(ctx, decisionErr(err))
 			}
 		}
 		results = append(results, res)
+	}
+	if late && !told {
+		respond.Fail(c, errcode.NewKey(errcode.UpstreamTimeout, "r.rolloutTimedOut"))
+		return
 	}
 	// Nothing listed was waiting any more: say so as an error, not as a
 	// success that did nothing.

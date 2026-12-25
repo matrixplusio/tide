@@ -10,6 +10,7 @@ import (
 
 	"tide/internal/catalog"
 	"tide/internal/release"
+	"tide/internal/upstream"
 	"tide/internal/upstream/argocd"
 )
 
@@ -245,6 +246,17 @@ func appWorkloads(app *argocd.Application) []release.Workload {
 	return out
 }
 
+// ActError is an action on an Application's rollouts that ended in Err after
+// some were changed, or may have been.
+type ActError struct {
+	Done   []string // changed
+	Unsure string   // asked, and no answer to tell by; empty when there is none
+	Err    error
+}
+
+func (e *ActError) Error() string { return e.Err.Error() }
+func (e *ActError) Unwrap() error { return e.Err }
+
 // actOnRollouts applies action to every Rollout of app. next and full need a
 // rollout that is waiting; abort works on one still in progress too.
 func actOnRollouts(ctx context.Context, c *catalog.Writer, app string, action RolloutAction) error {
@@ -256,7 +268,13 @@ func actOnRollouts(ctx context.Context, c *catalog.Writer, app string, action Ro
 	if err != nil {
 		return err
 	}
-	n := 0
+	var done []string
+	stopped := func(unsure string, err error) error {
+		if len(done) == 0 && unsure == "" {
+			return err
+		}
+		return &ActError{Done: done, Unsure: unsure, Err: err}
+	}
 	for _, r := range appWorkloads(a) {
 		if r.Kind != rolloutKind {
 			continue
@@ -264,18 +282,27 @@ func actOnRollouts(ctx context.Context, c *catalog.Writer, app string, action Ro
 		if action != ActionAbort {
 			obj, err := c.ArgoCD.Resource(ctx, app, r.Group, r.Version, r.Kind, r.Namespace, r.Name)
 			if err != nil {
-				return fmt.Errorf("rollout %s: %w", r.Name, err)
+				return stopped("", fmt.Errorf("rollout %s: %w", r.Name, err))
 			}
 			if pauseOf(obj) == nil {
 				continue
 			}
 		}
-		if err := c.ArgoCD.RunResourceAction(ctx, app, r.Group, r.Version, r.Kind, r.Namespace, r.Name, name); err != nil {
-			return fmt.Errorf("rollout %s %s: %w", r.Name, name, err)
+		// Asked here, so that a deadline already past is told apart from one
+		// that passes with the request on its way.
+		if err := ctx.Err(); err != nil {
+			return stopped("", fmt.Errorf("rollout %s %s: %w", r.Name, name, err))
 		}
-		n++
+		if err := c.ArgoCD.RunResourceAction(ctx, app, r.Group, r.Version, r.Kind, r.Namespace, r.Name, name); err != nil {
+			unsure := ""
+			if upstream.Unsure(err) {
+				unsure = r.Name
+			}
+			return stopped(unsure, fmt.Errorf("rollout %s %s: %w", r.Name, name, err))
+		}
+		done = append(done, r.Name)
 	}
-	if n == 0 {
+	if len(done) == 0 {
 		return ErrNotWaiting
 	}
 	return nil

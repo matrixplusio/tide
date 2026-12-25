@@ -225,9 +225,12 @@ func (c *Writer) commit(ctx context.Context, project, branch, startBranch, messa
 	if startBranch != "" {
 		body["start_branch"] = startBranch
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // not asked for yet
+	}
 	var out Commit
 	if err := c.do(ctx, http.MethodPost, "/projects/"+p(project)+"/repository/commits", body, &out); err != nil {
-		return nil, err
+		return nil, &repo.CommitError{Err: err}
 	}
 	return &out, nil
 }

@@ -271,6 +271,8 @@ domains: [{name, services}], at, pushable, upstream, upstreams }`
 base64、更新还得带被替换文件的 blob SHA；创建分支的方式也不同。分支不存在时从默认分支
 创建。该上游没有自己的流水线仓库配置时返回 4001，**不会退回到别的上游的仓库**。只有该上游的 Argo CD 连不上才拒绝推送，另一个上游的故障不影响。写审计 `kargo.push`（含 `upstream`、`pathPrefix`）。
 
+整个请求（含重建目录）最多 50 秒，到点返回 4003，`msg` 写明是没有推送，还是提交已发出、结果未知。结果未知时也写审计，`detail.incomplete = true`、`detail.unknown = "commit"`，没有 `commit`。
+
 ### `GET /api/v1/services/:service?env=`
 → `{ service: Service, releases: Release[] }`。错误：4005。
 
@@ -377,7 +379,8 @@ base64、更新还得带被替换文件的 blob SHA；创建分支的方式也�
 - `full`：金丝雀跳过剩余步骤直接全量。对应 `promote-full`。
 - `abort`：中止，流量回到之前的版本，条目随后记为失败。对应 `abort`。进行中未暂停时也可用。
 - 权限同确认：人工建的单只有发起人本人；CI 建的单由持有该环境权限的人决定。写审计 `release.rollout`。
-- 错误：1003（不是发起人）、3001、3005（发布单或条目不在执行中）、1005（`next`、`full` 时没有在等待决定的 Rollout）。
+- 整个请求最多 20 秒，到点不再发新的操作，返回 4003，`msg` 写明哪些已执行、哪个结果未知（可能已生效）。已执行一部分或结果未知时也写审计，`detail.incomplete = true`，`detail.done` 是已执行的 Rollout，`detail.unknown` 是结果未知的那个。
+- 错误：1003（不是发起人）、3001、3005（发布单或条目不在执行中）、1005（`next`、`full` 时没有在等待决定的 Rollout）、4003。
 
 执行中的行为：
 - 条目的工作负载是 Rollout 时，按 Rollout 的状态判断：已暂停为「等待切换」，终止或降级为失败，切换完成（蓝绿还要求正式 Service 已指向新版本）为成功。用 `workloadRef` 接管 Deployment 的 Rollout，镜像从被接管的 Deployment 读，该 Deployment 本身不参与判断。
@@ -386,7 +389,7 @@ base64、更新还得带被替换文件的 blob SHA；创建分支的方式也�
 - `ItemLive.rollouts`：`[{ name, strategy: "blueGreen"|"canary", phase, message?, paused?: { since, strategy, reason?, step?, steps?, weight }, desired, updated, ready, stable?, current?, weight }]`，`weight` 为新版本流量百分比，未知为 -1。`ItemLive.deadline`：无人决定时自动中止的时间。
 
 ### `POST /api/v1/releases/:id/rollout`
-`{ action: "next" | "full" | "abort", items: number[] }` → `{ release: ReleaseView, results: [{ itemId, service?, ok, error? }] }`。批量单里一次对多个等待中的条目做同一个决定。只处理 `items` 里列出、并且此刻 Tide 已记录在等待（`pausedSince` 不为空）的条目；列出但已不在等待的条目在结果里给出原因，其余照常执行。每个条目单独调用 Argo CD、单独写审计 `release.rollout`（`detail.batch = true`），一个失败不影响其他。权限同单条目接口。列出的条目都不在等待时返回 1005。
+`{ action: "next" | "full" | "abort", items: number[] }` → `{ release: ReleaseView, results: [{ itemId, service?, ok, error? }] }`。批量单里一次对多个等待中的条目做同一个决定。只处理 `items` 里列出、并且此刻 Tide 已记录在等待（`pausedSince` 不为空）的条目；列出但已不在等待的条目在结果里给出原因，其余照常执行。每个条目单独调用 Argo CD、单独写审计 `release.rollout`（`detail.batch = true`），一个失败不影响其他。权限同单条目接口。列出的条目都不在等待时返回 1005。整个请求最多 50 秒：到点后没轮到的条目在结果里写明没有执行，正在执行的写明结果未知；一个都没来得及执行时返回 4003。审计同单条目接口。
 
 通知：同一张发布单里多个条目同时等待时，「等待切换」和过半提醒都只发一次，由当前编号最小的等待条目发出，消息里的条目清单把等待中的标为「等待切换」。
 

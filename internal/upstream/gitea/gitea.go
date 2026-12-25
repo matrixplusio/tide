@@ -135,8 +135,11 @@ func (c *Writer) Push(ctx context.Context, branch, message string, files []repo.
 			HTML string `json:"html_url"`
 		} `json:"commit"`
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // not asked for yet
+	}
 	if err := c.do(ctx, http.MethodPost, c.repoPath()+"/contents", body, &out); err != nil {
-		return nil, err
+		return nil, &repo.CommitError{Err: err}
 	}
 	short := out.Commit.SHA
 	if len(short) > 8 {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,6 +65,23 @@ func NewHTTPError(req *http.Request, url string, status int, body string) *HTTPE
 		body = strings.ToValidUTF8(body[:maxErrorBody], "")
 	}
 	return &HTTPError{Method: req.Method, URL: url, Status: status, Body: body}
+}
+
+// Unsure reports whether a change whose request ended in err may have been
+// made all the same. Only an upstream's own refusal, or a connection that was
+// never made, says it was not; a deadline says nothing about the other end.
+func Unsure(err error) bool {
+	var he *HTTPError
+	var op *net.OpError
+	switch {
+	case err == nil:
+		return false
+	case errors.As(err, &he):
+		return he.Status >= http.StatusInternalServerError
+	case errors.As(err, &op) && op.Op == "dial":
+		return false
+	}
+	return true
 }
 
 func NewHTTPClient(insecure bool) *http.Client {
