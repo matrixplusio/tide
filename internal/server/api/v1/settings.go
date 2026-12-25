@@ -140,10 +140,6 @@ func (a *API) putSettings(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	u := currentUser(c)
-	if ups, ok := next.(*settings.Upstreams); ok {
-		// Resolve masked tokens first so the live check uses real credentials.
-		a.keepMaskedTokens(ctx, ups)
-	}
 	// Discovery releases as a CI token, so pointing an environment at one is
 	// using that credential: it takes a permission that manages tokens, not
 	// only the one that manages environments. Turning it off takes nothing
@@ -162,7 +158,10 @@ func (a *API) putSettings(c *gin.Context) {
 			}
 		}
 	}
-	if err := a.validateSection(ctx, next); err != nil {
+	// The checks below need the real credentials, not the masks the browser
+	// sends back for secrets it never saw.
+	giveBack, err := a.checkSection(ctx, section, next)
+	if err != nil {
 		respond.Fail(c, err)
 		return
 	}
@@ -171,13 +170,6 @@ func (a *API) putSettings(c *gin.Context) {
 	// whether it works, and the next thing it is asked to do is write to
 	// somebody's repository.
 	if cfg, ok := next.(*settings.PipelineRepo); ok {
-		// The browser sends back the mask for a secret it never saw. Checking
-		// the credentials with that fails every time, which would make every
-		// other field on this form unchangeable without re-typing the token.
-		if err := a.Settings.Unmask(ctx, section, cfg); err != nil {
-			respond.Fail(c, err)
-			return
-		}
 		// Every upstream's entry: a token that cannot write is found now,
 		// not at the first push for the site it belongs to.
 		for _, e := range append([]settings.PipelineRepo{*cfg}, cfg.Others...) {
@@ -198,10 +190,6 @@ func (a *API) putSettings(c *gin.Context) {
 	// The same check for the manifest repository: the first thing this token
 	// is asked to do is commit a replica count to a protected branch.
 	if cfg, ok := next.(*settings.AppsRepo); ok {
-		if err := a.Settings.Unmask(ctx, section, cfg); err != nil {
-			respond.Fail(c, err)
-			return
-		}
 		tctx, cancel := context.WithTimeout(ctx, upstreamTimeout)
 		id, err := appsRepoClient(*cfg).Whoami(tctx)
 		cancel()
@@ -226,7 +214,8 @@ func (a *API) putSettings(c *gin.Context) {
 			}
 		}
 	}
-	err := a.PG.Tx(ctx, func(tx *pg.Store) error {
+	giveBack()
+	err = a.PG.Tx(ctx, func(tx *pg.Store) error {
 		if ups, ok := next.(*settings.Upstreams); ok {
 			if err := a.keepUpstreamsInFlight(ctx, tx, ups); err != nil {
 				return err
@@ -254,6 +243,42 @@ func (a *API) putSettings(c *gin.Context) {
 		a.Hub.Reset()
 	}
 	respond.OK(c, nil)
+}
+
+// checkSection validates next and puts the stored secrets in where it leaves
+// them to those, until giveBack; what either refuses is reported together.
+func (a *API) checkSection(ctx context.Context, section string, next any) (giveBack func(), err error) {
+	validateNext := func() error { return a.validateSection(ctx, next) }
+	borrow := func() (err error) {
+		giveBack, err = a.Settings.Borrow(ctx, section, next)
+		return err
+	}
+	if _, ok := next.(*settings.Upstreams); ok {
+		// A blank token here means the stored one, which has to be in place
+		// before a missing token is looked for.
+		err = allFields(borrow, validateNext)
+	} else {
+		err = allFields(validateNext, borrow)
+	}
+	return giveBack, err
+}
+
+// allFields runs every check and returns their field errors as one, so that a
+// form gets all of them at once. Any other error ends it.
+func allFields(checks ...func() error) error {
+	var all validate.Errors
+	for _, check := range checks {
+		var fields validate.Errors
+		if err := check(); errors.As(err, &fields) {
+			all = append(all, fields...)
+		} else if err != nil {
+			return err
+		}
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	return all
 }
 
 // keepUpstreamsInFlight refuses to remove, rename or make read-only an upstream
@@ -297,14 +322,20 @@ func (a *API) testUpstreams(c *gin.Context) {
 		respond.Fail(c, err)
 		return
 	}
-	a.keepMaskedTokens(c.Request.Context(), &ups)
-	if err := a.validateSection(c.Request.Context(), &ups); err != nil {
+	if _, err := a.checkSection(c.Request.Context(), settings.SectionUpstreams, &ups); err != nil {
 		respond.Fail(c, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), upstreamTimeout)
 	defer cancel()
-	respond.OK(c, gin.H{"results": testAll(ctx, ups)})
+	results := testAll(ctx, ups)
+	// Nothing is saved, but credentials were used on addresses the caller gave.
+	tested := make([]map[string]any, len(results))
+	for i, r := range results {
+		tested[i] = map[string]any{"name": r.Upstream, "ok": r.OK()}
+	}
+	a.auditDone(c.Request.Context(), currentUser(c).Actor(), "settings.upstreams.test", settings.SectionUpstreams, "", map[string]any{"upstreams": tested})
+	respond.OK(c, gin.H{"results": results})
 }
 
 type notifyTestReq struct {
@@ -320,22 +351,23 @@ func (a *API) testNotify(c *gin.Context) {
 	ctx := c.Request.Context()
 	ch := &req.Channel
 	trim(&ch.Name, &ch.URL, &ch.Secret, &ch.ChatID)
-	var errs []*validate.FieldError
-	if prev, err := a.Settings.Notify(ctx); err == nil {
-		keptAcrossKinds("channel", *ch, prev.Channels, func(e *validate.FieldError) { errs = append(errs, e) })
-		for _, p := range prev.Channels {
-			if p.Name == ch.Name && p.Kind == ch.Kind {
-				keepMasked(&ch.URL, p.URL)
-				keepMasked(&ch.Secret, p.Secret)
+	err := allFields(func() error {
+		one := settings.Notify{Channels: []settings.Channel{*ch}}
+		err := a.Settings.Unmask(ctx, settings.SectionNotify, &one)
+		*ch = one.Channels[0]
+		var fields validate.Errors
+		if errors.As(err, &fields) {
+			for i := range fields {
+				fields[i].Field = "channel." + strings.TrimPrefix(fields[i].Field, "channels.0.")
 			}
 		}
-	}
-	validateChannel("channel", *ch, func(e *validate.FieldError) {
-		if e != nil {
-			errs = append(errs, e)
-		}
+		return err
+	}, func() error {
+		var errs []*validate.FieldError
+		validateChannel("channel", *ch, func(e *validate.FieldError) { errs = append(errs, e) })
+		return validate.Collect(errs...)
 	})
-	if err := validate.Collect(errs...); err != nil {
+	if err != nil {
 		respond.Fail(c, err)
 		return
 	}
@@ -357,34 +389,6 @@ func (a *API) testNotify(c *gin.Context) {
 // publicError is err for data.error, where nothing maps it to a code first.
 func publicError(ctx context.Context, err error) string {
 	return errtext.Recorded(err.Error(), zap.String("request_id", audit.MetaFrom(ctx).RequestID))
-}
-
-func keepMasked(v *string, old string) {
-	if *v == settings.Masked || *v == "" {
-		*v = old
-	}
-}
-
-func (a *API) keepMaskedTokens(ctx context.Context, next *settings.Upstreams) {
-	var prev settings.Upstreams
-	if err := a.Settings.Load(ctx, settings.SectionUpstreams, &prev); err != nil {
-		return
-	}
-	for i := range next.Items {
-		n := &next.Items[i]
-		for _, p := range prev.Items {
-			if p.Name != n.Name {
-				continue
-			}
-			// With its address gone the token goes too. Put back, it would be
-			// taken for one typed without an address, and refused.
-			if strings.TrimSpace(n.KargoURL) != "" {
-				keepMasked(&n.KargoToken, p.KargoToken)
-			}
-			keepMasked(&n.ArgoCDToken, p.ArgoCDToken)
-			keepMasked(&n.RegistryToken, p.RegistryToken)
-		}
-	}
 }
 
 var (
@@ -450,13 +454,6 @@ func (a *API) validateSection(ctx context.Context, v any) error {
 			return err
 		}
 		validateNotify(s, envs, add)
-		prev, err := a.Settings.Notify(ctx)
-		if err != nil && !errors.Is(err, settings.ErrNotConfigured) {
-			return err
-		}
-		for i, ch := range s.Channels {
-			keptAcrossKinds("channels."+strconv.Itoa(i), ch, prev.Channels, add)
-		}
 	case *settings.Catalog:
 		validateCatalog(s, add)
 	case *settings.Security:
@@ -806,24 +803,6 @@ func seenBefore(items []settings.Environment, name string) bool {
 		}
 	}
 	return false
-}
-
-// keptAcrossKinds refuses a masked value for a channel whose kind changed.
-// Stored values are matched by name, so the mask would bring back the old
-// kind's credential under the new one: a Lark signing secret saved as a bot
-// token, a bot token used to sign Lark messages. Both look saved and fail
-// at the first message; asking for the value again costs one paste.
-func keptAcrossKinds(prefix string, ch settings.Channel, prev []settings.Channel, add func(*validate.FieldError)) {
-	i := slices.IndexFunc(prev, func(p settings.Channel) bool { return p.Name == ch.Name })
-	if i < 0 || prev[i].Kind == ch.Kind {
-		return
-	}
-	if ch.URL == settings.Masked {
-		add(validate.FieldKey(prefix+".url", "s.reenterAfterKind"))
-	}
-	if ch.Secret == settings.Masked {
-		add(validate.FieldKey(prefix+".secret", "s.reenterAfterKind"))
-	}
 }
 
 func validateChannel(prefix string, ch settings.Channel, add func(*validate.FieldError)) {

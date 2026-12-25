@@ -1230,6 +1230,8 @@ const zhCN = {
     saving: '保存中…',
     ssoSaved: 'SSO 设置已保存',
     ssoLabel: 'SSO 设置',
+    secretAddressChanged: '地址改了，请重新填写，已保存的值不会发到新地址',
+    secretTlsOff: '打开了「跳过证书校验」，请重新填写，不沿用已保存的值',
     secretKept: '显示为 {{mask}} 表示沿用已保存的值',
     redirectUrl: '回调地址',
     rolesClaim: '角色 / 组字段',

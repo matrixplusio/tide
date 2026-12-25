@@ -71,6 +71,7 @@ export const actionLabel: Record<string, string> = {
 
   // settings and setup
   'settings.update': 'Settings changed',
+  'settings.upstreams.test': 'Upstream connection tested',
   'settings.notify.test': 'Test notification sent',
   'setup.admin': 'Became administrator',
   'setup.finish': 'Setup finished',

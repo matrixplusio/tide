@@ -9,6 +9,7 @@ import { useRepoIdentity, useSaveSettings } from '../queries'
 import { pipelineRepoSchema, type PipelineRepoValues } from '../schemas'
 import type { PipelineRepo } from '../types'
 import { pipelineEntryFor, withPipelineEntry } from './pipelineRepos'
+import { secretAfterEdit, secretNeeded } from './savedSecret'
 
 function toValues(r: PipelineRepo | null | undefined): PipelineRepoValues {
   return {
@@ -41,6 +42,13 @@ export function PipelineRepoForm({ section, upstream, first, multi }: { section:
   const who = useRepoIdentity(upstream, configured)
   const form = useForm<PipelineRepoValues>({ resolver: zodResolver(pipelineRepoSchema), values: toValues(initial) })
   const e = form.formState.errors
+  const sameHost = (url: string) => url.trim() === initial?.baseUrl
+  const onHostEdit = () => {
+    const { baseUrl, token } = form.getValues()
+    const next = secretAfterEdit(token, initial?.token, sameHost(baseUrl))
+    if (next !== token) form.setValue('token', next, { shouldDirty: true })
+  }
+  const tokenNeeded = secretNeeded(form.watch('token'), initial?.token, sameHost(form.watch('baseUrl')))
 
   const submit = form.handleSubmit(async (v) => {
     setFormError(null)
@@ -87,7 +95,7 @@ export function PipelineRepoForm({ section, upstream, first, multi }: { section:
           )}
         </FormField>
         <FormField label={t('kargogen.baseUrl')} error={e.baseUrl?.message} required>
-          {(p) => <Input {...p} {...form.register('baseUrl')} mono type="url" inputMode="url" placeholder="https://git.example.com" autoComplete="off" />}
+          {(p) => <Input {...p} {...form.register('baseUrl', { onChange: onHostEdit })} mono type="url" inputMode="url" placeholder="https://git.example.com" autoComplete="off" />}
         </FormField>
         <FormField label={t('kargogen.project')} error={e.project?.message} required>
           {(p) => <Input {...p} {...form.register('project')} mono placeholder="devops/k8s-pipelines" autoComplete="off" spellCheck={false} />}
@@ -124,7 +132,7 @@ export function PipelineRepoForm({ section, upstream, first, multi }: { section:
         <FormField label={t('kargogen.projectNaming')} plainLabel hint={t('kargogen.bareDomainHint')}>
           {(p) => <Checkbox id={p.id} {...form.register('bareDomain')} label={t('kargogen.bareDomain')} />}
         </FormField>
-        <FormField label={t('kargogen.token')} error={e.token?.message} required hint={t('kargogen.tokenHint')}>
+        <FormField label={t('kargogen.token')} error={e.token?.message} required hint={tokenNeeded ? t('settings.secretAddressChanged') : t('kargogen.tokenHint')}>
           {(p) => <PasswordInput {...p} {...form.register('token')} className="mono" autoComplete="off" />}
         </FormField>
       </Group>

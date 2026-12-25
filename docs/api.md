@@ -670,6 +670,8 @@ POST `{ id, name, description, permissions }`；PUT `{ name, description, permis
 
 取值范围见 `docs/designs/admin-console.md` §7–9。🔒 字段返回打码 `••••••`，提交打码值或空串表示「不修改」。
 
+已保存的 🔒 值只对保存时的去向有效：Kargo、Argo CD、镜像仓库的 token 对应各自的地址，流水线仓库和清单仓库的 `token` 对应 `baseUrl`，`clientSecret` 对应 `issuer`，渠道的 `secret` 对应它的 `url`。去向改了（按文本比较，只忽略首尾空白，多一个斜杠也算改），或上游的 `insecureTls` 由关改开，就要重新填写：提交打码值返回 1007，指向该字段；提交空串按没有填处理，必填的同样返回 1007。名称对不上已保存的条目时，打码值同样被拒。去向清空时，对应的值一并丢弃。测试接口和保存用同一规则，保存时在写入的事务里再判断一次。
+
 ### `GET /api/v1/settings`
 → 当前用户有权限的分区：`{ upstreams?, environments?, notify?, oidc?, security?, release?, system? }`。未保存过的分区返回默认值（`oidc`、`upstreams` 未配置时为 `null`）。
 
@@ -679,10 +681,10 @@ body 为对应结构。
 错误：1003、1007（字段路径如 `items.0.kargoUrl`）、4004、5001。
 
 ### `POST /api/v1/settings/upstreams/test`
-body 同 `upstreams` → `{ results: CheckResult[] }`
+body 同 `upstreams` → `{ results: CheckResult[] }`。不保存；每次测试记一条审计 `settings.upstreams.test`，内容是上游名称和是否通过。错误：1007。
 
 ### `GET /api/v1/settings/catalog/labels`
 （environments.manage）已接入环境的 Application 上出现过的 label → `{ items: { key, count, values: { value, count }[] }[] }`，按出现次数排序，每个键最多 30 个取值。错误：4001。
 
 ### `POST /api/v1/settings/notify/test`
-`{ channel: Channel }`（打码值取已保存的同名渠道）→ `null`。错误：1007、5002。
+`{ channel: Channel }`（打码值取已保存的同名渠道，规则同保存）→ `null`。错误：1007、5002。

@@ -41,10 +41,10 @@ func TestAuditActionsHaveWebLabels(t *testing.T) {
 // first string literal of each call.
 func writtenActions(t *testing.T) []string {
 	t.Helper()
-	// Write(...) on an audit store, the auditLocal helper in internal/auth, and
+	// Write(...) on an audit store, the auditLocal and auditDone helpers, and
 	// the sites that pick an action into a variable first.
 	res := []*regexp.Regexp{
-		regexp.MustCompile(`(?:Audit\.Write|audit\.Write|auditLocal)\((?:[^()]|\([^()]*\))*?"([a-z]+(?:\.[a-z]+)+)"`),
+		regexp.MustCompile(`(?:Audit\.Write|audit\.Write|auditLocal|auditDone)\((?:[^()]|\([^()]*\))*?"([a-z]+(?:\.[a-z]+)+)"`),
 		regexp.MustCompile(`\baction\s*:?=\s*"([a-z]+(?:\.[a-z]+)+)"`),
 	}
 	seen := map[string]bool{}

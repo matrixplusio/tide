@@ -7,6 +7,7 @@ import { Button, ButtonRow, Form, FormErrorBanner, FormField, Group, GroupHeader
 import { useSaveSettings } from '../queries'
 import { appsRepoSchema, type AppsRepoValues } from '../schemas'
 import type { AppsRepo } from '../types'
+import { secretAfterEdit, secretNeeded } from './savedSecret'
 
 function toValues(r: AppsRepo | null | undefined): AppsRepoValues {
   return {
@@ -31,6 +32,13 @@ export function AppsRepoForm({ initial }: { initial: AppsRepo | null | undefined
   const [formError, setFormError] = useState<unknown>(null)
   const form = useForm<AppsRepoValues>({ resolver: zodResolver(appsRepoSchema), values: toValues(initial) })
   const e = form.formState.errors
+  const sameHost = (url: string) => url.trim() === initial?.baseUrl
+  const onHostEdit = () => {
+    const { baseUrl, token } = form.getValues()
+    const next = secretAfterEdit(token, initial?.token, sameHost(baseUrl))
+    if (next !== token) form.setValue('token', next, { shouldDirty: true })
+  }
+  const tokenNeeded = secretNeeded(form.watch('token'), initial?.token, sameHost(form.watch('baseUrl')))
 
   const submit = form.handleSubmit(async (v) => {
     setFormError(null)
@@ -69,7 +77,7 @@ export function AppsRepoForm({ initial }: { initial: AppsRepo | null | undefined
           )}
         </FormField>
         <FormField label={t('kargogen.baseUrl')} error={e.baseUrl?.message} required>
-          {(p) => <Input {...p} {...form.register('baseUrl')} mono type="url" inputMode="url" placeholder="https://git.example.com" autoComplete="off" />}
+          {(p) => <Input {...p} {...form.register('baseUrl', { onChange: onHostEdit })} mono type="url" inputMode="url" placeholder="https://git.example.com" autoComplete="off" />}
         </FormField>
         <FormField label={t('kargogen.project')} error={e.project?.message} required>
           {(p) => <Input {...p} {...form.register('project')} mono placeholder="acme/k8s-apps" autoComplete="off" spellCheck={false} />}
@@ -83,7 +91,7 @@ export function AppsRepoForm({ initial }: { initial: AppsRepo | null | undefined
         <FormField label={t('appsrepo.lineDimension')} error={e.lineDimension?.message} hint={t('appsrepo.lineDimensionHint')}>
           {(p) => <Input {...p} {...form.register('lineDimension')} mono autoComplete="off" spellCheck={false} />}
         </FormField>
-        <FormField label={t('appsrepo.token')} error={e.token?.message} required hint={t('appsrepo.tokenHint')}>
+        <FormField label={t('appsrepo.token')} error={e.token?.message} required hint={tokenNeeded ? t('settings.secretAddressChanged') : t('appsrepo.tokenHint')}>
           {(p) => <PasswordInput {...p} {...form.register('token')} className="mono" autoComplete="off" />}
         </FormField>
       </Group>

@@ -1228,6 +1228,8 @@ const en: Messages = {
     saving: 'Saving…',
     ssoSaved: 'SSO settings saved',
     ssoLabel: 'SSO settings',
+    secretAddressChanged: 'The address changed: enter this again. The stored value is not sent to a new address',
+    secretTlsOff: 'Certificate verification is now skipped: enter this again. The stored value is not kept',
     secretKept: '{{mask}} means the stored value is kept',
     redirectUrl: 'Callback address',
     rolesClaim: 'Roles / groups claim',

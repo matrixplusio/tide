@@ -9,21 +9,24 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"tide/internal/audit"
 	"tide/internal/crypto"
+	"tide/internal/i18n"
 	"tide/internal/rbac"
 	"tide/internal/release"
 	"tide/internal/store/pg"
+	"tide/internal/validate"
 )
 
 type OIDC struct {
 	Issuer       string `json:"issuer"`
 	ClientID     string `json:"clientId"`
-	ClientSecret string `json:"clientSecret" secret:"true"`
+	ClientSecret string `json:"clientSecret" secret:"true" boundTo:"Issuer"`
 	GroupsClaim  string `json:"groupsClaim"`
 	// LarkIDClaim names the token claim carrying the person's Lark user_id
 	// or open_id, so a notification can mention them. Empty: not read.
@@ -41,12 +44,12 @@ type OIDC struct {
 type Upstream struct {
 	Name          string `json:"name"`
 	KargoURL      string `json:"kargoUrl"`
-	KargoToken    string `json:"kargoToken" secret:"true"`
+	KargoToken    string `json:"kargoToken" secret:"true" boundTo:"KargoURL,InsecureTLS"`
 	ArgoCDURL     string `json:"argocdUrl"`
-	ArgoCDToken   string `json:"argocdToken" secret:"true"`
+	ArgoCDToken   string `json:"argocdToken" secret:"true" boundTo:"ArgoCDURL,InsecureTLS"`
 	RegistryURL   string `json:"registryUrl"`
 	RegistryUser  string `json:"registryUser"`
-	RegistryToken string `json:"registryToken" secret:"true"`
+	RegistryToken string `json:"registryToken" secret:"true" boundTo:"RegistryURL,InsecureTLS"`
 	InsecureTLS   bool   `json:"insecureTls"`
 	// The day each credential stops working, "2026-10-22", or empty when
 	// nobody wrote it down. Tide does not read an expiry out of the token
@@ -150,7 +153,7 @@ type PipelineRepo struct {
 	// PathPrefix is prepended to every generated file's path.
 	PathPrefix string `json:"pathPrefix,omitempty"`
 	// Token needs api scope: writing a commit is not a read.
-	Token string `json:"token" secret:"true"`
+	Token string `json:"token" secret:"true" boundTo:"BaseURL"`
 	// ImageName is the name of the image entry in the deployment repository's
 	// kustomization.yaml, which is what kustomize matches on — not the image
 	// being pulled. Empty means DefaultImageName; see ImageEntry.
@@ -236,7 +239,7 @@ type AppsRepo struct {
 	// Token needs write access to the project, and the branch it writes is
 	// usually protected — so the token's role has to be one the protection
 	// admits, which is not the same question as its scope.
-	Token string `json:"token" secret:"true"`
+	Token string `json:"token" secret:"true" boundTo:"BaseURL"`
 }
 
 func owner(name, first string) string {
@@ -544,7 +547,7 @@ type Channel struct {
 	URL string `json:"url" secret:"true"`
 	// Secret is the Lark signing secret (optional) or the Telegram bot
 	// token (required).
-	Secret string `json:"secret" secret:"true"`
+	Secret string `json:"secret" secret:"true" boundTo:"URL"`
 	// ChatID and ThreadID say where a telegram channel posts: a numeric
 	// chat id or @channelname, and optionally a forum topic in it.
 	ChatID   string `json:"chatId,omitempty"`
@@ -725,7 +728,8 @@ const (
 var ErrNotConfigured = errors.New("not configured")
 
 // Masked is what the API returns in place of a stored secret, and what a
-// client sends back to mean "keep the current value".
+// client sends back to mean "keep the current value". What a secret is for is
+// part of that value: see keepSecrets.
 const Masked = "••••••"
 
 type Store struct {
@@ -807,7 +811,8 @@ func (s *Store) decode(raw []byte, v any) error {
 // Save stores next (a pointer) inside tx and audits the change. It reads the
 // current value under a row lock, keeps secrets the client sent back as
 // Masked or empty, encrypts secrets, and records before/after with secrets
-// redacted.
+// redacted. A Masked secret it may not keep fails the save with
+// validate.Errors: whatever was checked before, this is the check that counts.
 func (s *Store) Save(ctx context.Context, tx *pg.Store, actor audit.Actor, section string, next any) error {
 	prevRaw, err := tx.Settings.GetForUpdate(ctx, section)
 	if err != nil {
@@ -819,7 +824,9 @@ func (s *Store) Save(ctx context.Context, tx *pg.Store, actor audit.Actor, secti
 		if err := s.decode(prevRaw, prev); err != nil {
 			return err
 		}
-		keepSecrets(reflect.ValueOf(next), reflect.ValueOf(prev))
+	}
+	if err := validate.Collect(keepSecrets(reflect.ValueOf(next), reflect.ValueOf(prev)).refused...); err != nil {
+		return err
 	}
 	if n, ok := next.(*Notify); ok {
 		n.dropUnused()
@@ -919,68 +926,171 @@ func walkSecrets(v reflect.Value, fn func(string) (string, error)) error {
 }
 
 // Unmask fills in the secrets a caller left masked or empty, from what is
-// already stored.
+// already stored, and refuses with validate.Errors a mask it may not fill in.
 //
 // Save does this too, but a caller that wants to *use* a secret before saving
 // — to check the credentials actually work, say — needs it earlier: the mask
 // is not a password, and checking with it fails as surely as a wrong one.
 func (s *Store) Unmask(ctx context.Context, section string, next any) error {
-	prev := reflect.New(reflect.TypeOf(next).Elem()).Interface()
-	if err := s.Load(ctx, section, prev); err != nil {
-		// Nothing stored yet: there is nothing to fill in, and whatever the
-		// caller supplied is all there is.
-		if errors.Is(err, ErrNotConfigured) {
-			return nil
-		}
-		return err
-	}
-	keepSecrets(reflect.ValueOf(next), reflect.ValueOf(prev))
-	return nil
+	_, err := s.Borrow(ctx, section, next)
+	return err
 }
 
-// keepSecrets copies secrets from prev where next has Masked or "". Slices are
-// matched by a Name field when present, otherwise by index.
-func keepSecrets(next, prev reflect.Value) {
+// Borrow is Unmask for a caller that goes on to Save. giveBack masks again
+// what was filled in, so that Save decides on it anew, under the row lock:
+// checking credentials takes a while, and the stored ones may have moved to
+// another address or been replaced by then.
+func (s *Store) Borrow(ctx context.Context, section string, next any) (giveBack func(), err error) {
+	prev := reflect.New(reflect.TypeOf(next).Elem()).Interface()
+	if err := s.Load(ctx, section, prev); err != nil {
+		if !errors.Is(err, ErrNotConfigured) {
+			return nil, err
+		}
+		prev = nil
+	}
+	k := keepSecrets(reflect.ValueOf(next), reflect.ValueOf(prev))
+	return func() {
+		for _, f := range k.filled {
+			f.SetString(Masked)
+		}
+	}, validate.Collect(k.refused...)
+}
+
+// kept is what keepSecrets did.
+type kept struct {
+	filled  []reflect.Value        // fields given a stored secret
+	refused []*validate.FieldError // masks with no stored secret to stand for
+}
+
+// keepSecrets copies secrets from prev where next has Masked or "". Slice
+// items are matched by their Name field. prev may be the zero Value.
+//
+// A stored secret is kept only for what it was stored for, which its boundTo
+// tag lists: sent anywhere else it would be handed to whoever wrote the new
+// address, who may never have been allowed to see it. Addresses are compared
+// as text on purpose; telling whether two spellings are one host is where such
+// checks go wrong, and typing the secret again costs little. A secret that
+// may not be kept is refused when it came masked, and left empty when empty.
+func keepSecrets(next, prev reflect.Value) kept {
+	var k kept
+	k.walk(next, prev, "", "s.reenterNotStored")
+	return k
+}
+
+// walk uses missing to refuse a mask where prev has no counterpart.
+func (k *kept) walk(next, prev reflect.Value, path string, missing i18n.Key) {
 	for next.Kind() == reflect.Pointer {
-		if next.IsNil() || prev.Kind() != reflect.Pointer || prev.IsNil() {
+		if next.IsNil() {
 			return
 		}
-		next, prev = next.Elem(), prev.Elem()
+		next = next.Elem()
+		if prev.Kind() == reflect.Pointer {
+			prev = prev.Elem() // the zero Value when nil
+		}
 	}
 	switch next.Kind() {
 	case reflect.Struct:
 		t := next.Type()
 		for i := 0; i < next.NumField(); i++ {
-			f := next.Field(i)
-			if t.Field(i).Tag.Get("secret") == "true" && f.Kind() == reflect.String {
-				if f.String() == Masked || f.String() == "" {
-					f.SetString(prev.Field(i).String())
-				}
+			if !t.Field(i).IsExported() {
 				continue
 			}
-			keepSecrets(f, prev.Field(i))
+			f := next.Field(i)
+			name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+			if t.Field(i).Tag.Get("secret") == "true" && f.Kind() == reflect.String {
+				k.secret(next, prev, i, path+name, missing)
+				continue
+			}
+			var p reflect.Value
+			if prev.IsValid() {
+				p = prev.Field(i)
+			}
+			k.walk(f, p, path+name+".", missing)
 		}
 	case reflect.Slice:
 		for i := 0; i < next.Len(); i++ {
-			n := next.Index(i)
-			if p, ok := matchElem(n, prev); ok {
-				keepSecrets(n, p)
+			n, why := next.Index(i), i18n.Key("s.reenterNotStored")
+			p, ok := matchElem(n, prev)
+			if !ok && p.IsValid() {
+				p, why = reflect.Value{}, "s.reenterAfterKind"
 			}
+			k.walk(n, p, path+strconv.Itoa(i)+".", why)
 		}
 	}
 }
 
+func (k *kept) secret(next, prev reflect.Value, i int, path string, missing i18n.Key) {
+	f := next.Field(i)
+	if f.String() != Masked && f.String() != "" {
+		return
+	}
+	bound := next.Type().Field(i).Tag.Get("boundTo")
+	why := missing
+	if prev.IsValid() {
+		if why = moved(next, prev, bound); why == "" {
+			f.SetString(prev.Field(i).String())
+			if f.String() != "" {
+				k.filled = append(k.filled, f)
+			}
+			return
+		}
+	}
+	switch {
+	case f.String() == "":
+	case addressGone(next, bound):
+		// Nothing left to send it to: forgotten, not asked for again.
+		f.SetString("")
+	default:
+		k.refused = append(k.refused, validate.FieldKey(path, why))
+	}
+}
+
+// moved says why a secret bound to these fields may not go from prev to next,
+// or "" when it may. A flag only matters when it is turned on: those bound to
+// are the ones that take a protection away.
+func moved(next, prev reflect.Value, bound string) i18n.Key {
+	for name := range strings.SplitSeq(bound, ",") {
+		if name == "" {
+			continue
+		}
+		n, p := next.FieldByName(name), prev.FieldByName(name)
+		switch {
+		case n.Kind() == reflect.Bool:
+			if n.Bool() && !p.Bool() {
+				return "s.reenterAfterTLS"
+			}
+		case strings.TrimSpace(n.String()) != strings.TrimSpace(p.String()):
+			return "s.reenterAfterAddress"
+		}
+	}
+	return ""
+}
+
+// addressGone reports whether an address the secret is bound to was cleared.
+// One that is itself a secret does not count: empty, it means the stored one.
+func addressGone(next reflect.Value, bound string) bool {
+	for name := range strings.SplitSeq(bound, ",") {
+		f, ok := next.Type().FieldByName(name)
+		if ok && f.Type.Kind() == reflect.String && f.Tag.Get("secret") != "true" && strings.TrimSpace(next.FieldByName(name).String()) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// matchElem finds n's counterpart in prev by name. One of another kind is
+// returned with false: it is there, but nothing of it carries over.
 func matchElem(n reflect.Value, prev reflect.Value) (reflect.Value, bool) {
-	if n.Kind() == reflect.Struct {
+	if n.Kind() == reflect.Struct && prev.IsValid() {
 		if nf := n.FieldByName("Name"); nf.IsValid() {
 			for j := 0; j < prev.Len(); j++ {
-				if prev.Index(j).FieldByName("Name").String() == nf.String() {
+				if strings.TrimSpace(prev.Index(j).FieldByName("Name").String()) == strings.TrimSpace(nf.String()) {
 					// Same name, other kind (a notification channel turned
 					// from Lark into Telegram): what it stored was the other
 					// kind's credential and is not this one's to keep.
 					if kf := n.FieldByName("Kind"); kf.IsValid() && kf.Kind() == reflect.String &&
 						prev.Index(j).FieldByName("Kind").String() != kf.String() {
-						return reflect.Value{}, false
+						return prev.Index(j), false
 					}
 					return prev.Index(j), true
 				}

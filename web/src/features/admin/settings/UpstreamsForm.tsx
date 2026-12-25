@@ -10,6 +10,7 @@ import { Banner, Button, ButtonRow, Checkbox, FormErrorBanner, FormField, Group,
 import { useSaveSettings, useTestUpstreams } from '../queries'
 import { mapUpstreamsField, upstreamsSchema, type UpstreamItemValues, type UpstreamsValues } from '../schemas'
 import { MASK, type Upstream } from '../types'
+import { secretAfterEdit, secretNeeded } from './savedSecret'
 
 type Upstreams = { items: Upstream[] }
 
@@ -70,6 +71,18 @@ function toBody(v: UpstreamsValues): Upstreams {
   }
 }
 
+// Each token and the address it is sent to.
+const TOKENS = [
+  ['kargoToken', 'kargoUrl'],
+  ['argocdToken', 'argocdUrl'],
+  ['registryToken', 'registryUrl'],
+] as const
+type TokenKey = (typeof TOKENS)[number][0]
+type UrlKey = (typeof TOKENS)[number][1]
+
+const sameAddress = (it: UpstreamItemValues, saved: Upstream | undefined, url: UrlKey) => it[url].trim() === saved?.[url]
+const sameTarget = (it: UpstreamItemValues, saved: Upstream | undefined, url: UrlKey) => sameAddress(it, saved, url) && (!it.insecureTls || !!saved?.insecureTls)
+
 function resultsOf(data: unknown): CheckResult[] | null {
   if (typeof data !== 'object' || data === null) return null
   const r = (data as { results?: unknown }).results
@@ -86,10 +99,26 @@ export function UpstreamsForm({ initial }: { initial: { items: Upstream[] | null
   const [results, setResults] = useState<{ list: CheckResult[]; saved: boolean } | null>(null)
   const [formError, setFormError] = useState<unknown>(null)
   const form = useForm<UpstreamsValues>({ resolver: zodResolver(upstreamsSchema), mode: 'onTouched', defaultValues: toValues(initial) })
-  const { register, handleSubmit, formState, control, trigger, getValues, watch } = form
+  const { register, handleSubmit, formState, control, trigger, getValues, setValue, watch } = form
   const watchedItems = watch('items')
   const { fields, append, remove } = useFieldArray({ control, name: 'items' })
   const errors = formState.errors
+
+  // By name, as the server matches them.
+  const savedOf = (it: UpstreamItemValues) => initial?.items?.find((u) => u.name === it.name.trim())
+  const onTargetEdit = (i: number) => {
+    const it = getValues(`items.${i}`)
+    const saved = savedOf(it)
+    for (const [token, url] of TOKENS) {
+      const next = secretAfterEdit(it[token], saved?.[token], sameTarget(it, saved, url))
+      if (next !== it[token]) setValue(`items.${i}.${token}`, next, { shouldDirty: true })
+    }
+  }
+  const tokenHint = (it: UpstreamItemValues | undefined, token: TokenKey, url: UrlKey, otherwise?: string) => {
+    const saved = it && savedOf(it)
+    if (!it || it[url].trim() === '' || !secretNeeded(it[token], saved?.[token], sameTarget(it, saved, url))) return otherwise
+    return t(sameAddress(it, saved, url) ? 'settings.secretTlsOff' : 'settings.secretAddressChanged')
+  }
 
   const onSubmit = handleSubmit(async (v) => {
     setFormError(null)
@@ -151,30 +180,30 @@ export function UpstreamsForm({ initial }: { initial: { items: Upstream[] | null
                 {(p) => <Input {...p} {...register(`items.${i}.name`)} mono placeholder="onprem" autoComplete="off" spellCheck={false} />}
               </FormField>
               <FormField label={t('upstreamForm.kargoUrl')} error={e?.kargoUrl?.message} hint={t('upstreamForm.kargoUrlHint')}>
-                {(p) => <Input {...p} {...register(`items.${i}.kargoUrl`)} mono type="url" inputMode="url" placeholder="https://kargo.example.com" autoComplete="off" />}
+                {(p) => <Input {...p} {...register(`items.${i}.kargoUrl`, { onChange: () => onTargetEdit(i) })} mono type="url" inputMode="url" placeholder="https://kargo.example.com" autoComplete="off" />}
               </FormField>
-              <FormField label={t('upstreamForm.kargoToken')} error={e?.kargoToken?.message} hint={t('upstreamForm.kargoTokenHint')}>
+              <FormField label={t('upstreamForm.kargoToken')} error={e?.kargoToken?.message} hint={tokenHint(it, 'kargoToken', 'kargoUrl', t('upstreamForm.kargoTokenHint'))}>
                 {(p) => <PasswordInput {...p} {...register(`items.${i}.kargoToken`)} className="mono" autoComplete="off" />}
               </FormField>
               <FormField label={t('upstreamForm.kargoExpires')} error={e?.kargoExpires?.message} hint={t('upstreamForm.expiresHint')}>
                 {(p) => <Input {...p} {...register(`items.${i}.kargoExpires`)} mono type="date" autoComplete="off" />}
               </FormField>
               <FormField label={t('upstreamForm.argocdUrl')} error={e?.argocdUrl?.message} required>
-                {(p) => <Input {...p} {...register(`items.${i}.argocdUrl`)} mono type="url" inputMode="url" placeholder="https://argocd.example.com" autoComplete="off" />}
+                {(p) => <Input {...p} {...register(`items.${i}.argocdUrl`, { onChange: () => onTargetEdit(i) })} mono type="url" inputMode="url" placeholder="https://argocd.example.com" autoComplete="off" />}
               </FormField>
-              <FormField label={t('upstreamForm.argocdToken')} error={e?.argocdToken?.message} required hint={t('upstreamForm.argocdTokenHint')}>
+              <FormField label={t('upstreamForm.argocdToken')} error={e?.argocdToken?.message} required hint={tokenHint(it, 'argocdToken', 'argocdUrl', t('upstreamForm.argocdTokenHint'))}>
                 {(p) => <PasswordInput {...p} {...register(`items.${i}.argocdToken`)} className="mono" autoComplete="off" />}
               </FormField>
               <FormField label={t('upstreamForm.argocdExpires')} error={e?.argocdExpires?.message} hint={t('upstreamForm.expiresHint')}>
                 {(p) => <Input {...p} {...register(`items.${i}.argocdExpires`)} mono type="date" autoComplete="off" />}
               </FormField>
               <FormField label={t('upstreamForm.registryUrl')} error={e?.registryUrl?.message}>
-                {(p) => <Input {...p} {...register(`items.${i}.registryUrl`)} mono type="url" inputMode="url" placeholder="https://registry.example.com" autoComplete="off" />}
+                {(p) => <Input {...p} {...register(`items.${i}.registryUrl`, { onChange: () => onTargetEdit(i) })} mono type="url" inputMode="url" placeholder="https://registry.example.com" autoComplete="off" />}
               </FormField>
               <FormField label={t('upstreamForm.registryUser')} error={e?.registryUser?.message}>
                 {(p) => <Input {...p} {...register(`items.${i}.registryUser`)} mono autoComplete="off" />}
               </FormField>
-              <FormField label={t('upstreamForm.registryToken')} error={e?.registryToken?.message}>
+              <FormField label={t('upstreamForm.registryToken')} error={e?.registryToken?.message} hint={tokenHint(it, 'registryToken', 'registryUrl')}>
                 {(p) => <PasswordInput {...p} {...register(`items.${i}.registryToken`)} className="mono" autoComplete="off" />}
               </FormField>
               <FormField label={t('upstreamForm.registryExpires')} error={e?.registryExpires?.message} hint={t('upstreamForm.expiresHint')}>
@@ -184,7 +213,7 @@ export function UpstreamsForm({ initial }: { initial: { items: Upstream[] | null
                 {(p) => <Input {...p} {...register(`items.${i}.grafanaUrl`)} mono type="url" inputMode="url" placeholder="https://grafana/d/x?var-service={service}&var-env={env}" autoComplete="off" />}
               </FormField>
               <FormField label="TLS" plainLabel>
-                {(p) => <Checkbox id={p.id} {...register(`items.${i}.insecureTls`)} label={t('upstreamForm.insecureTls')} />}
+                {(p) => <Checkbox id={p.id} {...register(`items.${i}.insecureTls`, { onChange: () => onTargetEdit(i) })} label={t('upstreamForm.insecureTls')} />}
               </FormField>
             </Group>
           </div>

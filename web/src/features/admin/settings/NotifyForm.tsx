@@ -9,6 +9,7 @@ import { EnvSelector } from '../../../components/domain'
 import { useSaveSettings, useTestChannel } from '../queries'
 import { channelSchema, mapListField, notifySchema, parseServices, NOTIFY_EVENTS, type NotifyValues } from '../schemas'
 import { MASK, type Channel, type Notify, type NotifyEvent } from '../types'
+import { secretAfterEdit, secretNeeded } from './savedSecret'
 
 const kinds = [
   ['lark', 'notifyForm.kindLark'],
@@ -102,6 +103,15 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
     }
   }, () => setFormError(null))
 
+  // A channel's address is a secret too: the mask is all that says it is the saved one.
+  const savedChannel = (c: ChannelValues) => initial?.channels?.find((s) => s.name === c.name.trim() && s.kind === c.kind)
+  const sameUrl = (c: ChannelValues) => c.url === MASK && !!savedChannel(c)
+  const onUrlEdit = (i: number) => {
+    const c = getValues(`channels.${i}`)
+    const next = secretAfterEdit(c.secret, savedChannel(c)?.secret, sameUrl(c))
+    if (next !== c.secret) setValue(`channels.${i}.secret`, next, { shouldDirty: true })
+  }
+
   // Test one channel as currently typed; masked values use the saved channel of the same name.
   const onTest = async (i: number) => {
     if (testing !== null) return
@@ -140,7 +150,9 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
       {channels.fields.map((f, i) => {
         const e = errors.channels?.[i]
         const label = watch(`channels.${i}.name`) || t('notifyForm.channelNth', { n: i + 1 })
-        const telegram = watch(`channels.${i}.kind`) === 'telegram'
+        const c = watch(`channels.${i}`)
+        const telegram = c.kind === 'telegram'
+        const secretMissing = !telegram && secretNeeded(c.secret, savedChannel(c)?.secret, sameUrl(c))
         return (
           <div key={f.id}>
             <GroupHeader
@@ -191,9 +203,9 @@ export function NotifyForm({ initial }: { initial: Notify | null | undefined }) 
               ) : (
                 <>
                   <FormField label={t('notifyForm.url')} error={e?.url?.message} required hint={f.url === MASK ? t('notifyForm.urlKept', { mask: MASK }) : undefined}>
-                    {(p) => <PasswordInput {...p} {...register(`channels.${i}.url`)} className="mono" autoComplete="off" placeholder="https://open.larksuite.com/open-apis/bot/v2/hook/…" />}
+                    {(p) => <PasswordInput {...p} {...register(`channels.${i}.url`, { onChange: () => onUrlEdit(i) })} className="mono" autoComplete="off" placeholder="https://open.larksuite.com/open-apis/bot/v2/hook/…" />}
                   </FormField>
-                  <FormField label={t('notifyForm.secret')} error={e?.secret?.message} hint={f.secret === MASK ? t('notifyForm.secretKept', { mask: MASK }) : t('notifyForm.optional')}>
+                  <FormField label={t('notifyForm.secret')} error={e?.secret?.message} hint={secretMissing ? t('settings.secretAddressChanged') : f.secret === MASK ? t('notifyForm.secretKept', { mask: MASK }) : t('notifyForm.optional')}>
                     {(p) => <PasswordInput {...p} {...register(`channels.${i}.secret`)} className="mono" autoComplete="off" />}
                   </FormField>
                 </>

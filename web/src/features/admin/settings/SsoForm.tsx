@@ -8,6 +8,7 @@ import { ssoLoginHref } from '../../auth/queries'
 import { useSaveSettings } from '../queries'
 import { SSO_CALLBACK_PATH, ssoSchema, type SsoValues } from '../schemas'
 import { MASK, type OIDC } from '../types'
+import { secretAfterEdit, secretNeeded } from './savedSecret'
 
 export function SsoForm({ initial }: { initial: OIDC | null | undefined }) {
   const { t } = useTranslation()
@@ -24,6 +25,13 @@ export function SsoForm({ initial }: { initial: OIDC | null | undefined }) {
   })
   const { register, handleSubmit, formState } = form
   const errors = formState.errors
+  const sameIssuer = (issuer: string) => issuer.trim() === initial?.issuer
+  const onIssuerEdit = () => {
+    const { issuer, clientSecret } = form.getValues()
+    const next = secretAfterEdit(clientSecret, initial?.clientSecret, sameIssuer(issuer))
+    if (next !== clientSecret) form.setValue('clientSecret', next, { shouldDirty: true })
+  }
+  const secretMissing = secretNeeded(form.watch('clientSecret'), initial?.clientSecret, sameIssuer(form.watch('issuer')))
 
   const onSubmit = handleSubmit(async (v) => {
     setFormError(null)
@@ -52,12 +60,12 @@ export function SsoForm({ initial }: { initial: OIDC | null | undefined }) {
     <Form onSubmit={onSubmit} aria-label={t('settings.ssoLabel')}>
       <Group form>
         <FormField label="Issuer" error={errors.issuer?.message} required>
-          {(p) => <Input {...p} {...register('issuer')} mono type="url" inputMode="url" placeholder="https://sso.example.com" autoComplete="off" />}
+          {(p) => <Input {...p} {...register('issuer', { onChange: onIssuerEdit })} mono type="url" inputMode="url" placeholder="https://sso.example.com" autoComplete="off" />}
         </FormField>
         <FormField label="Client ID" error={errors.clientId?.message} required>
           {(p) => <Input {...p} {...register('clientId')} mono autoComplete="off" spellCheck={false} />}
         </FormField>
-        <FormField label="Client secret" error={errors.clientSecret?.message} required hint={initial ? t('settings.secretKept', { mask: MASK }) : undefined}>
+        <FormField label="Client secret" error={errors.clientSecret?.message} required hint={secretMissing ? t('settings.secretAddressChanged') : initial ? t('settings.secretKept', { mask: MASK }) : undefined}>
           {(p) => <PasswordInput {...p} {...register('clientSecret')} className="mono" autoComplete="off" />}
         </FormField>
         <FormField label={t('settings.rolesClaim')} error={errors.groupsClaim?.message} hint={t('settings.rolesClaimHint')}>
