@@ -159,6 +159,8 @@ func argo(w http.ResponseWriter, r *http.Request) {
 		reply(w, obj{})
 	case path == "/api/version":
 		reply(w, obj{"Version": "v3.6.7"})
+	case path == "/api/v1/session/userinfo":
+		reply(w, obj{"loggedIn": true, "username": "tide"})
 	case path == apps:
 		reply(w, obj{"items": []obj{app("cart-dev")}})
 	case strings.HasSuffix(path, "/managed-resources"):

@@ -189,6 +189,8 @@ var enSettings = map[Key]string{ //nolint:gosec // G101: message templates, not 
 	"s.tierRequired":         "Pick the environment's tier",
 	"s.upstreamAtLeastOne":   "Configure at least one upstream",
 	"s.upstreamInUse":        "Upstream %s is still used by environment %s; detach it in the environment settings first",
+	"s.upstreamBusy":         "Upstream %s has releases executing on it (%s) and cannot be removed or renamed. Wait for them to end, letting through or aborting any that wait for a decision on the release page, then save again",
+	"s.upstreamKargoBusy":    "Upstream %s has releases executing on it (%s) and has to keep its Kargo address. Wait for them to end, letting through or aborting any that wait for a decision on the release page, then save again",
 	"s.upstreamMissing":      "No such upstream: %s",
 	"s.upstreamNameDup":      "Duplicate upstream name %s",
 	"s.upstreamNameRequired": "Enter the upstream's name",

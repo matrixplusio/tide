@@ -194,6 +194,8 @@ var zhCNSettings = map[Key]string{ //nolint:gosec // G101: message templates, no
 	"s.tierRequired":         "请选择环境类型",
 	"s.upstreamAtLeastOne":   "至少配置一个上游",
 	"s.upstreamInUse":        "上游 %s 仍被环境 %s 使用，请先在环境设置里解除",
+	"s.upstreamBusy":         "上游 %s 有执行中的发布单（%s），不能删除或改名。请先等它们结束；停在等人决定的，在发布单里放行或中止，再保存",
+	"s.upstreamKargoBusy":    "上游 %s 有执行中的发布单（%s），不能去掉 Kargo 地址。请先等它们结束；停在等人决定的，在发布单里放行或中止，再保存",
 	"s.upstreamMissing":      "上游 %s 不存在",
 	"s.upstreamNameDup":      "上游名称 %s 重复",
 	"s.upstreamNameRequired": "请填写上游名称",

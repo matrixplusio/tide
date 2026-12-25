@@ -205,7 +205,7 @@ func TestAnUnsentAbortIsRecordedAsBefore(t *testing.T) {
 	u := inFlight(t, argo, syncOf(t, false, cartRollout))
 	u.withoutKargo()
 	u.e.switchTimeout = time.Hour
-	const want = "等待决定超过 1h0m0s；上游只读，未发中止，部署端的发布仍停在半路：upstream acme: kargo: not configured for this upstream"
+	const want = "等待决定超过 1h0m0s；上游只读，未发中止，部署端的发布仍停在半路，需要在部署端人工处理：upstream acme: kargo: not configured for this upstream"
 	if it := u.poll(24 * time.Hour); it.Error != want {
 		t.Errorf("recorded %q\nwant %q", it.Error, want)
 	}

@@ -672,7 +672,7 @@ POST `{ id, name, description, permissions }`；PUT `{ name, description, permis
 
 ### `PUT /api/v1/settings/:section`
 body 为对应结构。
-- `upstreams` 保存前逐个实际调用上游验证，失败返回 4004 且不保存；被环境引用的上游不能删除（1007）。
+- `upstreams` 保存前逐个实际调用上游验证，失败返回 4004 且不保存；被环境引用的上游不能删除（1007）。有执行中的条目在用的上游，不能删除、改名或清空 Kargo 地址（1007，字段错误的 `msg` 里有这些发布单的编号）；等它们结束，或放行、中止停在等人决定的，再保存。
 错误：1003、1007（字段路径如 `items.0.kargoUrl`）、4004、5001。
 
 ### `POST /api/v1/settings/upstreams/test`

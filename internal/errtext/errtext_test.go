@@ -52,7 +52,7 @@ func TestPublicKeepsTheRest(t *testing.T) {
 		"admission webhook denied: spec.template.spec.containers[0].image: Invalid value at 10:30:05",
 		"apps/v1.Deployment cart; v1.4.0-rc.abc and 1.12.7 · main-20261224",
 		"registry: bearer challenge without realm: basic authentication required",
-		"等待决定超过 1h0m0s；上游只读，未发中止，部署端的发布仍停在半路：upstream acme: kargo: not configured for this upstream",
+		"等待决定超过 1h0m0s；上游只读，未发中止，部署端的发布仍停在半路，需要在部署端人工处理：upstream acme: kargo: not configured for this upstream",
 		"Argo CD 还没把副本数同步过来（现在是 2，要 3）",
 		`unknown upstream "acme"`,
 	} {

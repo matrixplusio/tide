@@ -784,6 +784,19 @@ func (s *Store) Load(ctx context.Context, section string, v any) error {
 	return s.decode(raw, v)
 }
 
+// LoadForUpdate is Load inside tx, past the cache and under the row lock Save
+// takes: what it returns is what the save in the same transaction replaces.
+func (s *Store) LoadForUpdate(ctx context.Context, tx *pg.Store, section string, v any) error {
+	raw, err := tx.Settings.GetForUpdate(ctx, section)
+	if err != nil {
+		return err
+	}
+	if raw == nil {
+		return ErrNotConfigured
+	}
+	return s.decode(raw, v)
+}
+
 func (s *Store) decode(raw []byte, v any) error {
 	if err := json.Unmarshal(raw, v); err != nil {
 		return err

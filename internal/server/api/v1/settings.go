@@ -227,6 +227,11 @@ func (a *API) putSettings(c *gin.Context) {
 		}
 	}
 	err := a.PG.Tx(ctx, func(tx *pg.Store) error {
+		if ups, ok := next.(*settings.Upstreams); ok {
+			if err := a.keepUpstreamsInFlight(ctx, tx, ups); err != nil {
+				return err
+			}
+		}
 		if err := a.Settings.Save(ctx, tx, u.Actor(), section, next); err != nil {
 			return err
 		}
@@ -249,6 +254,41 @@ func (a *API) putSettings(c *gin.Context) {
 		a.Hub.Reset()
 	}
 	respond.OK(c, nil)
+}
+
+// keepUpstreamsInFlight refuses to remove, rename or make read-only an upstream
+// that an executing item is on: Tide could neither finish nor abort what it
+// started there, and a canary would stay halfway for good.
+//
+// It runs last, in the transaction that saves, so the gap is as short as it can
+// be without locking the queue. An item claimed inside that gap ends with a
+// reason that says what was left behind; see executor.strandedNote.
+func (a *API) keepUpstreamsInFlight(ctx context.Context, tx *pg.Store, next *settings.Upstreams) error {
+	var prev settings.Upstreams
+	if err := a.Settings.LoadForUpdate(ctx, tx, settings.SectionUpstreams, &prev); err != nil {
+		if errors.Is(err, settings.ErrNotConfigured) {
+			return nil
+		}
+		return err
+	}
+	var errs []*validate.FieldError
+	for _, p := range prev.Items {
+		field, key := "items", i18n.Key("s.upstreamBusy")
+		if i := slices.IndexFunc(next.Items, func(n settings.Upstream) bool { return n.Name == p.Name }); i >= 0 {
+			if !p.HasKargo() || next.Items[i].HasKargo() {
+				continue
+			}
+			field, key = "items."+strconv.Itoa(i)+".kargoUrl", "s.upstreamKargoBusy"
+		}
+		ids, err := tx.Releases.ExecutingOn(ctx, p.Name)
+		if err != nil {
+			return err
+		}
+		if len(ids) > 0 {
+			errs = append(errs, validate.FieldKey(field, key, p.Name, strings.Join(ids, ", ")))
+		}
+	}
+	return validate.Collect(errs...)
 }
 
 func (a *API) testUpstreams(c *gin.Context) {
@@ -336,7 +376,11 @@ func (a *API) keepMaskedTokens(ctx context.Context, next *settings.Upstreams) {
 			if p.Name != n.Name {
 				continue
 			}
-			keepMasked(&n.KargoToken, p.KargoToken)
+			// With its address gone the token goes too. Put back, it would be
+			// taken for one typed without an address, and refused.
+			if strings.TrimSpace(n.KargoURL) != "" {
+				keepMasked(&n.KargoToken, p.KargoToken)
+			}
 			keepMasked(&n.ArgoCDToken, p.ArgoCDToken)
 			keepMasked(&n.RegistryToken, p.RegistryToken)
 		}

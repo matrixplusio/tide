@@ -521,14 +521,16 @@ func (r *Releases) MarkReverting(ctx context.Context, item release.Item, ref str
 
 // FinishItem records a terminal item status and audits it. Every failure an
 // executor reports ends here, on its way to the release page, the audit log
-// and the channels, so this is where its text is cut down for them.
+// and the channels, so this is where its text is cut down for them. A wait for
+// a decision ends with the item, however it ended, in the same statement.
 func (r *Releases) FinishItem(ctx context.Context, item release.Item, status release.ItemStatus, errText string) error {
 	if !release.CanTransitionItem(item.Status, status) {
 		return fmt.Errorf("%w: item %s → %s", release.ErrInvalidTransition, item.Status, status)
 	}
 	errText = errtext.Recorded(errText, zap.String("release", item.ReleaseID), zap.Int64("item", item.ID))
 	return r.tx(ctx, func(tx *Releases) error {
-		res := tx.db.Exec(`UPDATE release_items SET status = $2, error = NULLIF($3, ''), finished_at = now()
+		res := tx.db.Exec(`UPDATE release_items SET status = $2, error = NULLIF($3, ''), finished_at = now(),
+			paused_since = NULL, reminded_at = NULL
 			WHERE id = $1 AND status = $4`, item.ID, status, errText, item.Status)
 		if res.Error != nil {
 			return res.Error
@@ -671,6 +673,15 @@ func (r *Releases) List(ctx context.Context, f ReleaseFilter, page, pageSize int
 func (r *Releases) Executing(ctx context.Context) ([]release.Release, error) {
 	list, _, err := r.List(ctx, ReleaseFilter{Statuses: []release.Status{release.Executing}}, 1, 1000)
 	return list, err
+}
+
+// ExecutingOn returns the ids of the releases with an item executing on the
+// upstream right now.
+func (r *Releases) ExecutingOn(ctx context.Context, upstream string) ([]string, error) {
+	var ids []string
+	err := r.db.WithContext(ctx).Raw(`SELECT DISTINCT release_id FROM release_items
+		WHERE status = 'executing' AND payload->>'upstream' = $1 ORDER BY release_id`, upstream).Scan(&ids).Error
+	return ids, err
 }
 
 func (r *Releases) Items(ctx context.Context, releaseID string) ([]release.Item, error) {

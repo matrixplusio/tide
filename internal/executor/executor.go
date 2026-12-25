@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"tide/internal/audit"
+	"tide/internal/catalog"
 	"tide/internal/metrics"
 	"tide/internal/release"
 	"tide/internal/settings"
@@ -334,6 +335,9 @@ func (e *Engine) step(ctx context.Context, ex ItemExecutor, it *release.Item, ti
 			if st.Waiting != "" {
 				msg = fmt.Sprintf("timed out after %s; still waiting: %s", timeout, st.Waiting)
 			}
+			if it.PausedSince != nil {
+				msg += strandedNote(err)
+			}
 			if err != nil {
 				msg += "; last poll error: " + err.Error()
 			}
@@ -341,6 +345,23 @@ func (e *Engine) step(ctx context.Context, ex ItemExecutor, it *release.Item, ti
 		}
 	}
 	return nil
+}
+
+// strandedNote says what a wait for a decision leaves behind when the poll can
+// no longer reach the rollout because its upstream became read-only or is gone:
+// Tide sent nothing, and nothing in Tide can finish it. It goes ahead of the
+// poll error, whose length would otherwise get it cut off.
+func strandedNote(err error) string {
+	var why string
+	switch {
+	case errors.Is(err, kargo.ErrNotConfigured):
+		why = "上游只读"
+	case errors.Is(err, catalog.ErrUnknownUpstream):
+		why = "上游已不存在"
+	default:
+		return ""
+	}
+	return "；" + why + "，未发中止，部署端的发布仍停在半路，需要在部署端人工处理"
 }
 
 // waitForDecision keeps the books on a rollout stopped for a person: it
@@ -402,7 +423,7 @@ func (e *Engine) waitForDecision(ctx context.Context, ex ItemExecutor, it *relea
 			}
 			e.changed()
 			return e.PG.Releases.FinishItem(ctx, *it, release.ItemFailed,
-				fmt.Sprintf("等待决定超过 %s；上游只读，未发中止，部署端的发布仍停在半路：%v", limit, err))
+				fmt.Sprintf("等待决定超过 %s；上游只读，未发中止，部署端的发布仍停在半路，需要在部署端人工处理：%v", limit, err))
 		}
 		if err != nil && !errors.Is(err, ErrNotWaiting) {
 			return fmt.Errorf("abort after waiting %s: %w", limit, err)
